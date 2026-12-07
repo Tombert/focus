@@ -1,0 +1,75 @@
+# Builds the iPhone app (Capacitor, native/) without a Mac of your own:
+#   1. the web app with Nix on Linux (same output as the PWA),
+#   2. the iOS app on GitHub's macOS runner.
+# Without Apple secrets it makes an unsigned Focus-unsigned.ipa artifact (proof it builds; can be
+# sideloaded with a tool that re-signs). With them it signs and uploads to TestFlight.
+# Secrets (repo Settings → Secrets → Actions): APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID,
+# ASC_KEY_P8 (the App Store Connect API key's .p8 contents). See README → iPhone app.
+name: iOS app
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "crates/**", "native/**", "scripts/**", "flake.*", "Cargo.*", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build -L && cp -rL result site
+      - uses: actions/upload-artifact@v4
+        with: { name: site, path: site, retention-days: 3 }
+
+  ios:
+    needs: web
+    runs-on: macos-15
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      PROJECT: native/ios/App/App.xcodeproj
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: site, path: native/www }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: native/package-lock.json }
+      - name: Capacitor sync
+        working-directory: native
+        run: npm ci && npx cap sync ios
+
+      - name: Build (unsigned)
+        if: env.ASC_KEY_ID == ''
+        run: |
+          xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination generic/platform=iOS \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build | tail -40
+          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/App.app Payload/ && zip -qr Focus-unsigned.ipa Payload
+      - if: env.ASC_KEY_ID == ''
+        uses: actions/upload-artifact@v4
+        with: { name: Focus-unsigned-ipa, path: Focus-unsigned.ipa, retention-days: 14 }
+
+      - name: Archive, sign and upload to TestFlight
+        if: env.ASC_KEY_ID != ''
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination generic/platform=iOS \
+            -archivePath build/Focus.xcarchive archive DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${AUTH[@]}" | tail -40
+          cat > build/export.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/Focus.xcarchive -exportOptionsPlist build/export.plist \
+            -exportPath build/export "${AUTH[@]}"
+          rm -f "$KEY"

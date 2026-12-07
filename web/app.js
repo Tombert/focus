@@ -64,6 +64,9 @@ const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); ret
 const settings = { "due.hour": 17, "defer.hour": 0, "soon.days": 2, "plan.start": 9, "plan.end": 18, "plan.days": "12345" };
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+// Running inside the iOS app (Capacitor, see native/): native haptics and notifications.
+const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+const plugin = (name) => (NATIVE ? window.Capacitor.Plugins?.[name] : null);
 
 const fmtTime = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 // Time zones: a project can show its dates in its own zone (e.g. a trip abroad).
@@ -214,6 +217,7 @@ async function render(fresh) {
 
 let refreshQueued = false;
 function refresh() {
+  scheduleNativeSoon(); // every change redraws; the iPhone app's reminders follow (debounced)
   if (refreshQueued) return;
   refreshQueued = true;
   requestAnimationFrame(async () => {
@@ -328,6 +332,8 @@ const pulseNext = new Map(); // row id → class to play once after the next red
 // Haptic tick: vibrate where supported (Android); on iPhone, toggling a hidden
 // <input switch> makes Safari (iOS 18+) play the system haptic.
 function haptic(ms = 8) {
+  const H = plugin("Haptics");
+  if (H) return void H.impact({ style: ms >= 20 ? "HEAVY" : ms >= 12 ? "MEDIUM" : "LIGHT" }).catch(() => {});
   if (navigator.vibrate) return void navigator.vibrate(ms);
   if (!/iPhone|iPad/.test(navigator.userAgent)) return;
   const l = document.createElement("label");
@@ -1863,6 +1869,7 @@ function updateBadge() {
   }, 300);
 }
 const badgeStatus = () => {
+  if (NATIVE) return "Not available in the iPhone app yet.";
   if (!("setAppBadge" in navigator)) return "This browser can't badge app icons. On iPhone, add Focus to the Home Screen first.";
   if (badgeMode() === "off") return "";
   if (!("Notification" in window)) return "Shown on the app icon while the app is open.";
@@ -1895,10 +1902,22 @@ applyTheme();
 // of this device, under a lock) makes sure each reminder is shown once. Per device, not synced.
 const NOTIFY_KINDS = { due: "Due", planned: "Planned", defer: "Becomes available" };
 const notifyCfg = () => ({ on: false, kinds: ["due"], ...lsGet("notify", {}) });
-const notifyOn = () => notifyCfg().on && "Notification" in window && Notification.permission === "granted";
+// In the app, permission comes from iOS (checked at start and after asking).
+let nativePerm = "prompt";
+const notifyOn = () => notifyCfg().on && (NATIVE ? nativePerm === "granted" : "Notification" in window && Notification.permission === "granted");
+async function askNotify() {
+  const LN = plugin("LocalNotifications");
+  if (LN) {
+    nativePerm = (await LN.requestPermissions().catch(() => ({ display: "denied" }))).display;
+    return;
+  }
+  if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission().catch(() => {});
+}
 const CATCH_UP = 3 * DAY; // at most this far back after Focus was closed or the computer slept
 
 async function showNotification(title, body, id) {
+  const LN = plugin("LocalNotifications");
+  if (LN) return LN.schedule({ notifications: [{ id: 1_000_000 + (Date.now() % 1_000_000), title, body, extra: { id }, schedule: { at: new Date(Date.now() + 1500) } }] });
   const opts = { body, tag: id ? "focus-" + id : "focus", data: { id }, icon: "icons/icon-192.png" };
   const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
   if (reg) return reg.showNotification(title, opts); // clicks: see sw.js → "open" message
@@ -1907,7 +1926,55 @@ async function showNotification(title, body, id) {
 }
 
 const REM_VERB = { due: "Due", planned: "Planned", defer: "Available" };
+
+// iPhone app: hand iOS the upcoming reminders as local notifications (it keeps at most 64
+// pending per app). Rescheduled only when the set changes.
+const NATIVE_MAX = 60, NATIVE_AHEAD = 14 * DAY;
+let nativeSig = "", nativeTimer = 0;
+function scheduleNativeSoon() {
+  if (!NATIVE) return;
+  clearTimeout(nativeTimer);
+  nativeTimer = setTimeout(scheduleNative, 1500);
+}
+async function scheduleNative() {
+  const LN = plugin("LocalNotifications");
+  if (!LN) return;
+  try {
+    await ready;
+    let list = [];
+    if (notifyOn()) {
+      const now = Date.now();
+      const r = await rpc("reminders", { from: now + 1000, to: now + NATIVE_AHEAD, kinds: [...notifyCfg().kinds, "alerts"] });
+      const seen = new Set();
+      list = r.items.filter((x) => x.at > now && !seen.has(x.id + ":" + x.at) && seen.add(x.id + ":" + x.at)).sort((a, b) => a.at - b.at).slice(0, NATIVE_MAX);
+    }
+    const sig = JSON.stringify(list.map((x) => [x.id, x.at, x.kind, x.name]));
+    if (sig === nativeSig) return;
+    const pending = (await LN.getPending()).notifications || [];
+    if (pending.length) await LN.cancel({ notifications: pending.map((n) => ({ id: n.id })) });
+    if (list.length) {
+      await LN.schedule({
+        notifications: list.map((x, i) => ({
+          id: i + 1,
+          title: x.name,
+          body: (x.kind === "alert" ? (x.due != null ? `Due ${fmtDate(x.due, { tz: x.tz })}` : "Reminder") : `${REM_VERB[x.kind]} ${fmtDate(x.at, { tz: x.tz })}`) + (x.in ? " · " + x.in : ""),
+          schedule: { at: new Date(x.at), allowWhileIdle: true },
+          extra: { id: x.id },
+        })),
+      });
+    }
+    nativeSig = sig;
+  } catch (err) {
+    console.warn("native reminders", err);
+  }
+}
+if (NATIVE) {
+  const LN = plugin("LocalNotifications");
+  LN?.checkPermissions().then((p) => { nativePerm = p.display; scheduleNativeSoon(); }).catch(() => {});
+  LN?.addListener("localNotificationActionPerformed", (e) => { const id = e.notification?.extra?.id; if (id) ready.then(() => openInspector(id)); });
+}
 async function checkReminders() {
+  if (NATIVE) return scheduleNative(); // iOS delivers them; nothing to poll
   if (!notifyOn()) return;
   await ready;
   const run = async () => {
@@ -1943,6 +2010,12 @@ function setNotify(cfg) {
   if (!cfg.on) localStorage.removeItem("notify.last");
 }
 const notifyStatus = () => {
+  if (NATIVE) {
+    if (!notifyCfg().on) return "";
+    if (nativePerm === "denied") return "Blocked: allow notifications for Focus in iOS Settings → Notifications.";
+    if (nativePerm !== "granted") return "Waiting for permission: turn the switch off and on to be asked again.";
+    return "Scheduled on this iPhone, so they arrive when Focus is closed and offline. Opening Focus or any change refreshes the next 60.";
+  }
   if (!("Notification" in window)) return "This browser can't show notifications. On iPhone, add Focus to the Home Screen first.";
   if (!notifyCfg().on) return "";
   if (Notification.permission === "denied") return "Blocked: allow notifications for this site in your browser or system settings.";
@@ -3241,6 +3314,7 @@ async function syncNow(manual) {
     lastSyncError = null;
     if (r.applied || r.pushed || r.archive?.pulled || r.compaction?.compacted || r.calendars?.pulled || r.calendars?.removed || r.perspectives?.pulled || r.perspectives?.removed || r.richBackfill) refresh();
     updateBadge();
+    scheduleNativeSoon();
     if (manual) toast(`Synced${r.encrypted ? " 🔒" : ""} · ${r.applied} in, ${r.pushed} out · ${r.ms} ms`);
   } catch (err) {
     lastSyncError = err.message;
@@ -3326,8 +3400,9 @@ function Settings() {
       };
       $("[data-notify]").onclick = async (e) => {
         const on = !e.currentTarget.classList.contains("on");
-        if (on && "Notification" in window && Notification.permission === "default") await Notification.requestPermission().catch(() => {});
+        if (on) await askNotify();
         setNotify({ ...notifyCfg(), on });
+        scheduleNative();
         if (on && !notifyOn()) toast(notifyStatus(), null, null, true);
         updateBadge();
         refresh();
@@ -3337,6 +3412,7 @@ function Settings() {
         const k = b.dataset.nkind;
         const kinds = c.kinds.includes(k) ? c.kinds.filter((x) => x !== k) : [...c.kinds, k];
         setNotify({ ...c, kinds });
+        scheduleNative();
         refresh();
       });
       const nt = $("[data-ntest]");
@@ -3912,7 +3988,7 @@ async function checkForUpdate() {
   return !!(upd.reg.installing || upd.reg.waiting);
 }
 
-if ("serviceWorker" in navigator && location.protocol !== "file:") {
+if ("serviceWorker" in navigator && location.protocol !== "file:" && !NATIVE) {
   upd.hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     // The first install also takes control; only a replacement means new code.

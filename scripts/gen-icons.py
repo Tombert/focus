@@ -25,7 +25,7 @@ def shade(u, v, maskable):
         col = CHECK
     return col
 
-def render(size, maskable=False, ss=4):
+def render(size, maskable=False, ss=4, alpha=True):
     rows = []
     for y in range(size):
         row = bytearray([0])
@@ -39,15 +39,21 @@ def render(size, maskable=False, ss=4):
             n = ss * ss
             a = acc[3] // n
             if a:
-                row += bytes([acc[0] * 255 // acc[3], acc[1] * 255 // acc[3], acc[2] * 255 // acc[3], a])
+                px = [acc[0] * 255 // acc[3], acc[1] * 255 // acc[3], acc[2] * 255 // acc[3]]
+                row += bytes(px + [a] if alpha else px)
             else:
-                row += b"\0\0\0\0"
+                row += b"\0\0\0\0" if alpha else bytes(BG)
         rows.append(bytes(row))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6 if alpha else 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
 
+if sys.argv[1] == "--ios":
+    # App Store icon: 1024 px, full-bleed, no alpha channel (iOS applies the rounding).
+    with open(sys.argv[2], "wb") as f:
+        f.write(render(1024, True, 2, alpha=False))
+    sys.exit(0)
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 # iOS ignores transparency on touch icons, so the apple icon is full-bleed.

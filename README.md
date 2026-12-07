@@ -33,6 +33,49 @@ as a bcrypt htpasswd Secret.
 
 In the app: Settings → server `https://<your hostname>/dav/`, plus that user and password.
 
+## iPhone app (Capacitor)
+
+`native/` wraps the same build in a native iOS app with [Capacitor](https://capacitorjs.com).
+It bundles the web app, so it starts offline, and adds what an iPhone web app can't do well:
+
+- **Notifications**: the next 60 reminders (due, planned, available, custom alerts) are
+  scheduled with iOS, so they arrive when Focus is closed and offline. Any change, sync or
+  opening the app refreshes them; tapping one opens the item.
+- **Haptics**: the system haptic engine.
+
+It keeps its own local database and syncs through WebDAV like any other device. It runs at
+the origin `capacitor://localhost`, so the WebDAV server must allow that origin by CORS, with
+the preflight `OPTIONS` allowed without a login. `deploy/httpd.conf` does this; for other
+servers see the CORS example above.
+
+### Building without a Mac
+
+`.github/workflows/ios.yml` builds the web app with Nix on Linux, then the iOS app on
+GitHub's macOS runner. Without Apple credentials it produces an unsigned
+`Focus-unsigned.ipa` artifact (proof that it builds; a sideloading tool can re-sign it). To
+get the app onto an iPhone through **TestFlight**:
+
+1. Join the Apple Developer Program.
+2. In the developer portal, register the bundle ID `io.github.tombert.focus` (or change
+   `appId` in `native/capacitor.config.json` and `PRODUCT_BUNDLE_IDENTIFIER` in the Xcode
+   project to your own) under Certificates, Identifiers & Profiles → Identifiers.
+3. In App Store Connect, create the app (Apps → + → New App) with that bundle ID.
+4. In App Store Connect → Users and Access → Integrations, create an API key with the
+   **Admin** role (needed for cloud signing). Download the `.p8`.
+5. Add repository secrets: `APPLE_TEAM_ID` (Membership details), `ASC_KEY_ID`,
+   `ASC_ISSUER_ID`, and `ASC_KEY_P8` (the whole `.p8` file).
+6. Run the workflow (Actions → iOS app → Run workflow, or push). It signs with
+   Apple-managed certificates and uploads the build; it appears in TestFlight after Apple's
+   processing (often 10–30 minutes). Add yourself as an internal tester and install it with
+   the TestFlight app. Each build may ask an export-compliance question in App Store Connect.
+
+Local work on the native project (Node 24):
+
+```sh
+nix build && cd native && rm -rf www && cp -rL ../result www && chmod -R u+w www
+nix shell nixpkgs#nodejs_24 -c sh -c 'npm ci && npx cap sync ios'
+```
+
 ## Architecture
 
 ```

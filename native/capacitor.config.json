@@ -1,0 +1,15 @@
+{
+  "appId": "io.github.tombert.focus",
+  "appName": "Focus",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#242424",
+    "limitsNavigationsToAppBoundDomains": false
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#5aa0f2"
+    }
+  }
+}

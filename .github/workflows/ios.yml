@@ -1,11 +1,15 @@
 # Builds the iPhone app (Capacitor, native/) without a Mac of your own:
 #   1. the web app with Nix on Linux (same output as the PWA),
 #   2. the iOS app on GitHub's macOS runner.
-# Without Apple secrets it makes an unsigned Focus-unsigned.ipa artifact (proof it builds; can be
-# sideloaded with a tool that re-signs). With them it signs and uploads to TestFlight.
+# Without Apple secrets it makes an unsigned Focus.ipa, publishes it as a GitHub Release, and
+# updates the SideStore/AltStore source (release "sidestore-source", source.json), so SideStore
+# re-signs and updates it on the phone. With the secrets it signs and uploads to TestFlight.
 # Secrets (repo Settings → Secrets → Actions): APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID,
 # ASC_KEY_P8 (the App Store Connect API key's .p8 contents). See README → iPhone app.
 name: iOS app
+permissions:
+  contents: write # releases
+
 on:
   push:
     branches: [main]
@@ -45,11 +49,30 @@ jobs:
         if: env.ASC_KEY_ID == ''
         run: |
           xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination generic/platform=iOS \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build | tail -40
-          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/App.app Payload/ && zip -qr Focus-unsigned.ipa Payload
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            MARKETING_VERSION="1.0.$GITHUB_RUN_NUMBER" build | tail -40
+          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/App.app Payload/ && zip -qr Focus.ipa Payload
       - if: env.ASC_KEY_ID == ''
         uses: actions/upload-artifact@v4
-        with: { name: Focus-unsigned-ipa, path: Focus-unsigned.ipa, retention-days: 14 }
+        with: { name: Focus-ipa, path: Focus.ipa, retention-days: 14 }
+
+      - name: Release and update the SideStore source
+        if: env.ASC_KEY_ID == '' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-$GITHUB_RUN_NUMBER"
+          MSG=$(git log -1 --format=%s)
+          gh release create "$TAG" Focus.ipa --title "Focus for iPhone 1.0.$GITHUB_RUN_NUMBER" \
+            --notes "$MSG (unsigned: install with SideStore, AltStore or another tool that re-signs)" --latest
+          python3 native/sidestore-source.py "$GITHUB_REPOSITORY" "$TAG" "1.0.$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER" \
+            "$(stat -f%z Focus.ipa)" "$MSG" > source.json
+          gh release view sidestore-source >/dev/null 2>&1 || gh release create sidestore-source --title "SideStore source" \
+            --notes "Add this source in SideStore: https://github.com/$GITHUB_REPOSITORY/releases/download/sidestore-source/source.json" --latest=false
+          gh release upload sidestore-source source.json --clobber
+          # Keep the five newest builds.
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^ios-' | sort -t- -k2 -rn | tail -n +6 |
+            xargs -r -n1 gh release delete --yes --cleanup-tag
 
       - name: Archive, sign and upload to TestFlight
         if: env.ASC_KEY_ID != ''

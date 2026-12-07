@@ -52,8 +52,26 @@ servers see the CORS example above.
 
 `.github/workflows/ios.yml` builds the web app with Nix on Linux, then the iOS app on
 GitHub's macOS runner. Without Apple credentials it produces an unsigned
-`Focus-unsigned.ipa` artifact (proof that it builds; a sideloading tool can re-sign it). To
-get the app onto an iPhone through **TestFlight**:
+`Focus.ipa`, publishes it as a GitHub Release (the five newest are kept) and updates a
+SideStore/AltStore source. Two ways onto an iPhone:
+
+**SideStore (free Apple ID, no Mac).** SideStore is an AltStore fork that re-signs apps on the
+phone, so after setup no computer is needed.
+
+1. Turn on Developer Mode on the iPhone (Settings → Privacy & Security).
+2. On a computer, install SideStore with [iloader](https://github.com/nab138/iloader) (Linux,
+   macOS, Windows; on Linux `usbmuxd` must be running to reach the phone over USB). You sign in
+   with your Apple ID in iloader, and it also places SideStore's pairing file.
+3. In SideStore → Sources → +, add
+   `https://github.com/Tombert/focus/releases/download/sidestore-source/source.json`, then
+   install Focus from it. New builds show up as updates.
+4. SideStore refreshes the signature on the phone (a free Apple ID's apps expire after 7 days;
+   an expired app keeps its data and opens again after a refresh). A free account allows three
+   sideloaded apps at a time, SideStore included.
+
+Local notifications work with a free Apple ID; nothing in Focus needs push entitlements.
+
+**TestFlight (paid Apple Developer Program).** To have CI sign the app and upload it:
 
 1. Join the Apple Developer Program.
 2. In the developer portal, register the bundle ID `io.github.tombert.focus` (or change

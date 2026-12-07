@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#242424">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Focus">
+<meta name="format-detection" content="telephone=no">
+<title>Focus</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<script>
+// Theme before first paint (see applyTheme in app.js). iOS reads the status-bar style at launch.
+try {
+  var p = JSON.parse(localStorage.getItem("theme") || '"dark"');
+  var t = p === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : p;
+  document.documentElement.dataset.theme = t;
+  if (t === "light") {
+    document.querySelector('meta[name="theme-color"]').content = "#fbfaf6";
+    document.querySelector('meta[name="color-scheme"]').content = "light";
+    document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content = "default";
+  }
+} catch (e) {}
+</script>
+<link rel="stylesheet" href="app.css">
+<link rel="modulepreload" href="app.js">
+</head>
+<body>
+<nav id="side" hidden></nav>
+<div id="app">
+  <header id="hdr">
+    <button id="back" class="hbtn" aria-label="Back" hidden><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <h1 id="title">Focus</h1>
+    <div id="hact"></div>
+  </header>
+  <div id="focusbar" hidden></div>
+  <div id="sub"></div>
+  <main id="main"></main>
+  <div id="selbar" hidden></div>
+  <button id="fab" aria-label="New action"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+</div>
+<aside id="dock" role="complementary" hidden></aside>
+<div id="scrim" hidden></div>
+<section id="sheet" role="dialog" aria-modal="true" hidden></section>
+<div id="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

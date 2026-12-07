@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Namespace
+metadata: { name: focus }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: focus, namespace: focus }
+spec:
+  selector: { app: focus }
+  ports: [{ port: 80, targetPort: 8080, name: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: focus, namespace: focus }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # one writer for the DAV directory
+  selector: { matchLabels: { app: focus } }
+  template:
+    metadata: { labels: { app: focus } }
+    spec:
+      initContainers:
+        - name: own-data
+          image: focus:__TAG__
+          imagePullPolicy: Never
+          command: ["chown", "daemon:daemon", "/dav-data"]
+          volumeMounts: [{ name: data, mountPath: /dav-data }]
+      containers:
+        - name: httpd
+          image: focus:__TAG__
+          imagePullPolicy: Never
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /index.html, port: 8080 }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /index.html, port: 8080 }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: data, mountPath: /dav-data }
+            - { name: auth, mountPath: /etc/focus, readOnly: true }
+      volumes:
+        # Plain host directory: survives deleting the namespace, easy to back up.
+        - name: data
+          hostPath: { path: /var/lib/focus-dav, type: DirectoryOrCreate }
+        - name: auth
+          secret: { secretName: focus-htpasswd }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: focus, namespace: focus }
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: __HOST__
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: focus, port: { number: 80 } } }

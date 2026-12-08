@@ -2661,7 +2661,7 @@ function menuSheet(title, items) {
 function promptSheet(title, placeholder, fn, value = "") {
   const sh = openSheet(`${sheetHead(title)}<div class="sh-b"><form><input name="v" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off" enterkeyhint="done"><div class="actions"><button class="btn pri">Save</button></div></form></div>`);
   const inp = sh.querySelector("input");
-  setTimeout(() => inp.focus(), 60);
+  focusAfterSlide(sh, inp);
   sh.querySelector("form").onsubmit = (e) => { e.preventDefault(); const v = inp.value.trim(); if (v) { closeSheet(); fn(v); } };
 }
 
@@ -2737,7 +2737,7 @@ function quickEntry(ctx = current?.ctx?.() || {}) {
     </div>`);
   const ta = sh.querySelector("textarea");
   const hl = sh.querySelector(".qe-hl");
-  setTimeout(() => ta.focus(), 60);
+  focusAfterSlide(sh, ta);
   // Natural-language entry (actions): highlight what's understood, list it under the field.
   let parsed = null, parseSeq = 0;
   const drawParse = () => {
@@ -3470,7 +3470,7 @@ function pasteTaskPaper(target = {}, title = "Paste TaskPaper") {
     <div class="hint">${esc(into)} Indent with tabs or spaces to nest.</div>
     <div class="actions">${navigator.clipboard?.readText ? `<button class="btn" data-tp="clip">Paste from clipboard</button>` : ""}<button class="btn pri" data-tp="go">Add</button></div></div>`, { full: true });
   const ta = sh.querySelector("textarea");
-  setTimeout(() => ta.focus(), 60);
+  focusAfterSlide(sh, ta);
   // Tab indents instead of leaving the field.
   ta.addEventListener("keydown", (e) => { if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "\t"); } });
   sh.querySelector(".actions").onclick = async (e) => {

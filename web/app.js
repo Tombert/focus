@@ -210,7 +210,11 @@ function go(...parts) {
 }
 addEventListener("hashchange", () => {
   exitSelect(); closeSheet(); closeDock(); cursor = null;
-  slideTo(navDirection(location.hash), () => render(true));
+  const dir = navDirection(location.hash);
+  // The swipe-back gesture moves the screens itself; it only needs the screen drawn.
+  const drawn = edge.onRender;
+  if (drawn) { edge.onRender = null; return drawn(render(true)); }
+  slideTo(dir, () => render(true));
 });
 $("#back").onclick = () => (history.length > 1 ? history.back() : go("home"));
 
@@ -462,7 +466,7 @@ async function slideTo(dir, update) {
     run(layer, [{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" });
     last = run(main, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
   } else if (dir === "back") {
-    layer.style.zIndex = 1;
+    layer.style.zIndex = 3; // over the new screen's #sub too
     last = run(layer, [{ transform: "none", boxShadow: shadow }, { transform: "translateX(100%)", boxShadow: shadow }], { fill: "forwards" });
     run(main, [{ transform: "translateX(-28%)", opacity: 0.4 }, { transform: "none", opacity: 1 }]);
   } else {
@@ -472,13 +476,112 @@ async function slideTo(dir, update) {
   }
   last.finished.then(end, () => {});
 }
-// A copy of what #main shows now (only the children in view), in a fixed layer over it.
+// Swipe from the left edge to go back, following the finger, like a native navigation stack
+// (phones, in the app or the installed web app; Safari tabs have their own edge gesture). The
+// current screen's copy (oldScreenLayer) moves with the finger; the previous screen is drawn
+// underneath as soon as the swipe starts. Let go past a third of the way, or flick, to go back.
+const EDGE = 24;
+const edge = { armed: false, on: false, onRender: null };
+const swipeBackOK = () =>
+  !desk.matches && (NATIVE || matchMedia("(display-mode: standalone)").matches) && navStack.length > 1 &&
+  !$("#back").hidden && $("#sheet").hidden && !sel.on && !edge.on;
+// The move and end listeners go on the touched element: drawing the previous screen replaces
+// it, and a removed element's touch events no longer reach the document.
+document.addEventListener("touchstart", (e) => {
+  const t = e.touches[0];
+  if (e.touches.length !== 1 || t.clientX > EDGE || !swipeBackOK()) return;
+  Object.assign(edge, { armed: true, x0: t.clientX, y0: t.clientY, lastX: t.clientX, lastT: e.timeStamp, v: 0, p: 0 });
+  const el = e.target;
+  const end = () => {
+    el.removeEventListener("touchmove", moveSwipeBack);
+    el.removeEventListener("touchend", end);
+    el.removeEventListener("touchcancel", end);
+    endSwipeBack();
+  };
+  el.addEventListener("touchmove", moveSwipeBack, { passive: false });
+  el.addEventListener("touchend", end);
+  el.addEventListener("touchcancel", end);
+}, { passive: true, capture: true });
+function moveSwipeBack(e) {
+  if (!edge.armed) return;
+  const t = e.touches[0], dx = t.clientX - edge.x0, dy = t.clientY - edge.y0;
+  if (!edge.on) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > dx) return void (edge.armed = false); // a scroll
+    if (dx < 8) return;
+    beginSwipeBack();
+  }
+  e.preventDefault();
+  const dt = Math.max(1, e.timeStamp - edge.lastT);
+  edge.v = 0.6 * edge.v + 0.4 * ((t.clientX - edge.lastX) / dt);
+  edge.lastX = t.clientX;
+  edge.lastT = e.timeStamp;
+  setSwipeBack(Math.min(1, Math.max(0, dx / innerWidth)));
+}
+function beginSwipeBack() {
+  slideEnd?.();
+  edge.on = true;
+  edge.layer = oldScreenLayer();
+  Object.assign(edge.layer.style, { zIndex: 3, boxShadow: "-10px 0 30px rgba(0,0,0,.35)" });
+  edge.ready = false;
+  main.style.opacity = "0"; // until the previous screen is drawn
+  edge.drawn = new Promise((res) => {
+    edge.onRender = (p) => Promise.resolve(p).catch(() => {}).then(() => { edge.ready = true; setSwipeBack(edge.p); res(); });
+  });
+  nav.scroll[location.hash] = main.scrollTop; // kept if the swipe is called off
+  history.back();
+}
+function setSwipeBack(p) {
+  edge.p = p;
+  edge.layer.style.transform = `translateX(${p * 100}%)`;
+  main.style.transform = `translateX(${-28 * (1 - p)}%)`;
+  main.style.opacity = edge.ready ? String(0.4 + 0.6 * p) : "0";
+}
+function endSwipeBack() {
+  if (!edge.armed) return;
+  edge.armed = false;
+  if (!edge.on) return;
+  if (performance.now() - edge.lastT > 100) edge.v = 0; // held still before letting go: no flick
+  const back = edge.v > 0.35 || (edge.p > 0.33 && edge.v > -0.2);
+  const { layer, p } = edge;
+  const o = { duration: 120 + 220 * (back ? 1 - p : p), easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" };
+  const a1 = layer.animate([{ transform: layer.style.transform }, { transform: back ? "translateX(100%)" : "none" }], o);
+  const a2 = main.animate([{ transform: main.style.transform, opacity: main.style.opacity }, { transform: back ? "none" : "translateX(-28%)", opacity: back ? 1 : edge.ready ? 0.4 : 0 }], o);
+  const cleanup = () => {
+    a1.cancel();
+    a2.cancel();
+    layer.remove();
+    main.style.transform = main.style.opacity = "";
+    edge.on = false;
+  };
+  Promise.all([a1.finished, edge.drawn]).then(() => {
+    if (back) return cleanup();
+    // Called off: put the screen we left back, drawn under the copy, then drop the copy.
+    edge.drawn = new Promise((res) => { edge.onRender = (q) => Promise.resolve(q).catch(() => {}).then(res); });
+    history.forward();
+    edge.drawn.then(cleanup);
+  }, cleanup);
+}
+// A copy of what the screen shows now, in a fixed layer over it: the bar under the header
+// (#sub, e.g. Available/Remaining/All) if there is one, and the children of #main in view.
 function oldScreenLayer() {
   const st = main.scrollTop, h = main.clientHeight, r = main.getBoundingClientRect(), cs = getComputedStyle(main);
+  const sub = $("#sub"), subH = sub.childElementCount ? sub.offsetHeight : 0;
+  const top = subH ? sub.getBoundingClientRect().top : r.top;
   const layer = document.createElement("div");
   layer.className = "slide-old";
   layer.inert = true;
-  Object.assign(layer.style, { top: r.top + "px", left: r.left + "px", width: r.width + "px", height: r.height + "px", paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight });
+  Object.assign(layer.style, { top: top + "px", left: r.left + "px", width: r.width + "px", height: r.bottom - top + "px" });
+  if (subH) {
+    const sc = document.createElement("div");
+    sc.className = "slide-sub";
+    sc.style.height = subH + "px";
+    for (const c of sub.children) sc.append(c.cloneNode(true));
+    layer.append(sc);
+  }
+  const port = document.createElement("div");
+  port.className = "slide-port";
+  Object.assign(port.style, { height: r.height + "px", paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight });
+  layer.append(port);
   const inner = document.createElement("div");
   inner.className = "slide-inner";
   let first = null;
@@ -491,7 +594,7 @@ function oldScreenLayer() {
     inner.append(c.cloneNode(true));
   }
   inner.style.transform = `translateY(${(first ?? st) - st}px)`;
-  layer.append(inner);
+  port.append(inner);
   $("#app").append(layer);
   return layer;
 }
@@ -572,6 +675,7 @@ const swipe = { el: null, x0: 0, y0: 0, dx: 0, moved: false, active: false };
 main.addEventListener("pointerdown", (e) => {
   const row = e.target.closest(".row");
   if (!row || sel.on || e.target.closest(".chk") || e.pointerType === "mouse") return; // mice drag instead
+  if (e.clientX <= EDGE && swipeBackOK()) return; // the edge belongs to swipe-back
   Object.assign(swipe, { el: row, x0: e.clientX, y0: e.clientY, dx: 0, moved: false, active: false });
   clearTimeout(swipe.lp);
   swipe.lp = setTimeout(() => {
@@ -2067,6 +2171,10 @@ async function scheduleNative() {
           body: (x.kind === "alert" ? (x.due != null ? `Due ${fmtDate(x.due, { tz: x.tz })}` : "Reminder") : `${REM_VERB[x.kind]} ${fmtDate(x.at, { tz: x.tz })}`) + (x.in ? " · " + x.in : ""),
           schedule: { at: new Date(x.at), allowWhileIdle: true },
           isExactNotification: exact,
+          // iOS: a notification with no sound arrives silently, no buzz. The plugin only takes a
+          // file name; one that isn't in the app makes iOS play its default sound. (Android
+          // uses the channel's sound.)
+          ...(ANDROID ? {} : { sound: "default.caf" }),
           extra: { id: x.id },
         })),
       });

@@ -559,8 +559,10 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
    in (push) or under it while it slides away (pop). */
 .slide-old { position: fixed; z-index: 0; box-sizing: border-box; overflow: hidden; background: var(--bg); pointer-events: none; contain: strict; }
 #sub { position: relative; z-index: 2; }
-@media (min-width: 760px) { .slide-inner > * { max-width: 760px; margin-left: auto; margin-right: auto; } }
-@media (min-width: 1000px) { .slide-inner > * { max-width: 860px; } }
+.slide-port { box-sizing: border-box; overflow: hidden; }
+.slide-sub { box-sizing: border-box; border-bottom: 1px solid var(--line); background: var(--bg); overflow: hidden; }
+@media (min-width: 760px) { .slide-inner > *, .slide-sub > * { max-width: 760px; margin-left: auto; margin-right: auto; } }
+@media (min-width: 1000px) { .slide-inner > *, .slide-sub > * { max-width: 860px; } }
 @media (hover: none) { #sheet::before { content: ""; position: absolute; top: 5px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: var(--bg3); z-index: 1; } }
 
 /* day planner */

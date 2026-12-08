@@ -648,7 +648,8 @@ fn project_view_group_and_sort_options() {
     let s = store();
     let p = id(&call(&s, "project.create", json!({ "name": "Trip" })));
     let day = 86_400_000;
-    let t0 = util::now_ms() + 3 * day;
+    // 9 AM, so "an hour after the next day's" stays on that day whatever time the test runs.
+    let t0 = at_local(chrono::Local::now().date_naive() + chrono::Duration::days(3), 9, 0);
     let g = id(&call(&s, "task.create", json!({ "name": "Group", "parent": p })));
     call(&s, "task.create", json!({ "name": "b late", "parent": g, "due": t0 + day + 3_600_000 }));
     call(&s, "task.create", json!({ "name": "c early", "parent": p, "due": t0 + day }));
@@ -1745,6 +1746,56 @@ fn timed_work_calibrates_estimates_and_planning_syncs() {
     let blocked: bool = b.conn.query_row("SELECT d_blocked FROM task WHERE id=?1", [&y], |r| r.get(0)).unwrap();
     assert!(blocked, "links block on the other device too");
     assert!(a.call("planning.set", &json!({ "id": y, "lo": 100, "hi": 50 })).is_err());
+}
+
+#[test]
+fn forecast_in_slices_matches_forecast_at_once() {
+    let s = store();
+    let now = util::now_ms();
+    let day = 86_400_000;
+    for p in 0..4 {
+        let pid = id(&call(&s, "project.create", json!({ "name": format!("P{p}"), "seq": p % 2 == 0 })));
+        for t in 0..25 {
+            let tid = id(&call(&s, "task.create", json!({ "name": format!("T{p}.{t}"), "parent": pid })));
+            let mut patch = json!({ "est": 15 + (t * 37 + p * 11) % 180 });
+            if t % 5 == 0 {
+                patch["due"] = json!(now + (1 + (t + p) % 9) * day);
+            }
+            call(&s, "task.update", json!({ "id": tid, "patch": patch }));
+        }
+    }
+    // Slicing doesn't change the numbers: the RNG and the tallies carry over.
+    let whole = sim::compute(&s.conn, now, 300).unwrap();
+    let mut job = sim::Job::start(&s.conn, now, 300).unwrap();
+    while !job.is_done() {
+        job.step(7);
+    }
+    let sliced = job.finish();
+    assert_eq!(sim::odds(&sliced), sim::odds(&whole));
+    assert_eq!(sim::overview(&sliced), sim::overview(&whole));
+
+    // Through the op: {pending: true} until done, then the same figures as asking all at once.
+    let mut slices = 0;
+    let odds = loop {
+        let r = call(&s, "timeline.odds", json!({ "now": now, "budget": 1 }));
+        slices += 1;
+        if r.get("pending").is_none() {
+            break r;
+        }
+        assert!(slices < 10_000);
+    };
+    assert_eq!(odds, call(&s, "timeline.odds", json!({ "now": now })), "after {slices} slices");
+    // Data changed midway: the half-done forecast is dropped, not mixed with the new data.
+    call(&s, "timeline.odds", json!({ "now": now + 300_000, "budget": 1 }));
+    call(&s, "task.create", json!({ "name": "new", "due": now + day }));
+    let fresh = loop {
+        let r = call(&s, "timeline.odds", json!({ "now": now + 300_000, "budget": 1 }));
+        if r.get("pending").is_none() {
+            break r;
+        }
+    };
+    let at_once = sim::odds(&sim::compute(&s.conn, now + 300_000, 1000).unwrap());
+    assert_eq!(fresh, at_once);
 }
 
 #[test]

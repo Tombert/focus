@@ -213,9 +213,13 @@ pub const SCHEMA_VERSION: i64 = 10;
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
-        // One connection lives in one worker: exclusive locking skips per-transaction
-        // lock I/O, and a persistent journal avoids creating/deleting a file per commit.
-        "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = PERSIST; PRAGMA synchronous = NORMAL; \
+        // One connection lives in one worker: exclusive locking skips per-transaction lock
+        // I/O and lets WAL work without shared memory (OPFS has none). With WAL and
+        // synchronous=NORMAL a commit appends to the log without waiting for storage to confirm
+        // (only checkpoints do), so a write costs a fraction of a millisecond, not several. A
+        // crash of the app or browser loses nothing committed; losing power can lose the last
+        // moments of edits, never the database.
+        "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; \
          PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;",
     )?;
     let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;

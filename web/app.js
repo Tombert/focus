@@ -1441,7 +1441,7 @@ function Timeline(pid) {
     async draw(tok) {
       await ready;
       let d;
-      try { d = await rpc("timeline", pid ? { project: pid } : {}); } catch (err) {
+      try { await forecastOdds(); d = await rpc("timeline", pid ? { project: pid } : {}); } catch (err) {
         if (tok !== renderToken) return;
         setHeader("Timeline");
         $("#sub").innerHTML = "";
@@ -1641,12 +1641,20 @@ function paintOdds(odds) {
     if (badge.title !== title) badge.title = title;
   }
 }
+// The forecast (timeline, odds badges) is ~100 ms of worker time at once, and a tap meanwhile
+// would wait for it; asked for in slices of a few ms (Store::sim_step), taps go in between.
+async function forecastOdds() {
+  for (;;) {
+    const r = await rpc("timeline.odds", { budget: 6 });
+    if (!r?.pending) return r;
+  }
+}
 function oddsBadges(tok) {
   if (oddsCache) paintOdds(oddsCache);
   clearTimeout(oddsTimer);
   oddsTimer = setTimeout(async () => {
     if (!main.querySelector('.row[data-ip="1"]') || tok !== renderToken) return;
-    const odds = await rpc("timeline.odds").catch(() => null);
+    const odds = await forecastOdds().catch(() => null);
     if (!odds) return;
     oddsCache = odds;
     lsSet("odds", odds);

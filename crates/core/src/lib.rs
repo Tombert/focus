@@ -42,6 +42,8 @@ pub struct Store {
     pub conn: Connection,
     /// Last forecast (sim.rs), keyed by the database's change count and the time.
     sim_cache: std::cell::RefCell<Option<((u64, i64, usize), std::rc::Rc<sim::Sim>)>>,
+    /// A forecast being worked out a slice at a time (sim_step), same key.
+    sim_job: std::cell::RefCell<Option<((u64, i64, usize), sim::Job)>>,
 }
 
 const UNDO_KEEP_GROUPS: i64 = 200;
@@ -50,7 +52,7 @@ impl Store {
     pub fn open(conn: Connection) -> R<Self> {
         schema::migrate(&conn).map_err(e)?;
         conn.execute_batch(query::FOCUS_SETUP).map_err(e)?;
-        let st = Store { conn, sim_cache: Default::default() };
+        let st = Store { conn, sim_cache: Default::default(), sim_job: Default::default() };
         st.conn.execute_batch("BEGIN").map_err(e)?;
         st.set_ctl("undo", 0)?;
         derive::derive(&st.conn, Scope::All).map_err(e)?;
@@ -148,15 +150,35 @@ impl Store {
 
     /// The forecast for all remaining work, recomputed when data changed or every 5 minutes.
     fn sim(&self, now: i64, samples: usize) -> R<std::rc::Rc<sim::Sim>> {
+        Ok(self.sim_step(now, samples, i64::MAX)?.expect("no time limit"))
+    }
+
+    /// Work on the forecast for about `budget_ms`, carrying on from the last call; Some once
+    /// it's complete. A thousand simulated schedules take the worker ~100 ms at once,
+    /// and anything the page asks meanwhile (the tap on a project, say) would wait; in slices,
+    /// those requests go in between.
+    fn sim_step(&self, now: i64, samples: usize, budget_ms: i64) -> R<Option<std::rc::Rc<sim::Sim>>> {
         let key = (self.conn.total_changes(), now / 300_000, samples);
         if let Some((k, s)) = self.sim_cache.borrow().as_ref() {
             if *k == key {
-                return Ok(s.clone());
+                return Ok(Some(s.clone()));
             }
         }
-        let s = std::rc::Rc::new(sim::compute(&self.conn, now, samples)?);
+        let t0 = util::now_ms();
+        let mut slot = self.sim_job.borrow_mut();
+        if slot.as_ref().is_none_or(|(k, _)| *k != key) {
+            *slot = Some((key, sim::Job::start(&self.conn, now, samples)?));
+        }
+        let job = &mut slot.as_mut().expect("just set").1;
+        while !job.is_done() {
+            if util::now_ms() - t0 >= budget_ms {
+                return Ok(None);
+            }
+            job.step(if budget_ms == i64::MAX { samples } else { 10 });
+        }
+        let s = std::rc::Rc::new(slot.take().expect("just set").1.finish());
         *self.sim_cache.borrow_mut() = Some((key, s.clone()));
-        Ok(s)
+        Ok(Some(s))
     }
 
     fn local(&self, f: impl FnOnce(&Connection) -> R<Value>) -> R<Value> {
@@ -219,7 +241,11 @@ impl Store {
                     None => Ok(sim::overview(&sim)),
                 }
             }
-            "timeline.odds" => Ok(sim::odds(&*self.sim(now, 1000)?)),
+            // With `budget` (ms): one slice of the work, {pending: true} until it's done.
+            "timeline.odds" => match a.get("budget").and_then(|v| v.as_i64()) {
+                Some(b) => Ok(self.sim_step(now, 1000, b.max(1))?.map_or_else(|| json!({ "pending": true }), |s| sim::odds(&s))),
+                None => Ok(sim::odds(&*self.sim(now, 1000)?)),
+            },
             "planning" => planning::describe(&self.conn, s(a, "id").ok_or("missing id")?),
             "planning.set" => self.local(|c| {
                 let r = planning::set(c, a)?;

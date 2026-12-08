@@ -312,7 +312,47 @@ fn defers(conn: &Connection) -> R<HashMap<String, i64>> {
     Ok(v)
 }
 
+/// The forecast in one go.
 pub fn compute(conn: &Connection, now: i64, samples: usize) -> R<Sim> {
+    let mut job = Job::start(conn, now, samples)?;
+    job.step(samples);
+    Ok(job.finish())
+}
+
+/// A forecast being worked out, a slice at a time: the Monte Carlo samples are independent, so
+/// the worker can run some, answer whatever the page asked meanwhile, and carry on (Store::sim_step).
+/// Slicing doesn't change the result: the RNG and the tallies carry over between slices.
+pub struct Job {
+    nodes: Vec<Node>,
+    idx: HashMap<String, usize>,
+    span: Vec<(i64, i64)>,
+    stuck: Vec<String>,
+    leaf_nodes: Vec<usize>,
+    model: Model,
+    factor: f64,
+    ratios: Vec<f64>,
+    projects: Vec<String>,
+    leaf_p: Vec<usize>,
+    finishes: Vec<Vec<i64>>,
+    on_time: Vec<usize>,
+    all_done: Vec<i64>,
+    sx: Vec<f64>,
+    sxx: Vec<f64>,
+    sxy: Vec<f64>,
+    sy: Vec<f64>,
+    syy: Vec<f64>,
+    horizon_end: i64,
+    rng: Rng,
+    dur: Vec<i64>,
+    out: Vec<(i64, i64)>,
+    done: usize,
+    samples: usize,
+    now: i64,
+    work: (i64, i64, String),
+}
+
+impl Job {
+pub fn start(conn: &Connection, now: i64, samples: usize) -> R<Job> {
     let mut nodes = load(conn)?;
     let idx: HashMap<String, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
     for i in 0..nodes.len() {
@@ -387,14 +427,14 @@ pub fn compute(conn: &Connection, now: i64, samples: usize) -> R<Sim> {
             t
         })
         .collect();
-    let work = work_settings(conn);
+    let model_work = work_settings(conn);
     let model = Model {
         leaves: leaf_nodes.clone(),
         earliest,
         prio: (0..n as u32).collect(),
         preds,
         succ,
-        free: free_time(conn, now, &work)?,
+        free: free_time(conn, now, &model_work)?,
         now,
     };
     let (factor, ratios) = crate::planning::calibration(conn)?;
@@ -432,80 +472,103 @@ pub fn compute(conn: &Connection, now: i64, samples: usize) -> R<Sim> {
     };
     let pidx: HashMap<&str, usize> = projects.iter().enumerate().map(|(k, p)| (p.as_str(), k)).collect();
     let leaf_p: Vec<usize> = leaf_nodes.iter().map(|&i| pidx[nodes[i].project.as_str()]).collect();
-    let mut finishes: Vec<Vec<i64>> = vec![Vec::with_capacity(samples); projects.len()];
-    let mut on_time = vec![0usize; projects.len()];
-    let mut all_done = Vec::with_capacity(samples);
+    let finishes: Vec<Vec<i64>> = vec![Vec::with_capacity(samples); projects.len()];
+    let on_time = vec![0usize; projects.len()];
+    let all_done = Vec::with_capacity(samples);
     // Sensitivity accumulators: duration x vs project finish y (in hours).
-    let (mut sx, mut sxx, mut sxy) = (vec![0f64; n], vec![0f64; n], vec![0f64; n]);
-    let (mut sy, mut syy) = (vec![0f64; projects.len()], vec![0f64; projects.len()]);
+    let (sx, sxx, sxy) = (vec![0f64; n], vec![0f64; n], vec![0f64; n]);
+    let (sy, syy) = (vec![0f64; projects.len()], vec![0f64; projects.len()]);
     let horizon_end = model.free.last().map(|x| x.1).unwrap_or(now);
-    let mut rng = Rng(0x5EED_F0C5);
-    let mut dur = vec![0i64; n];
-    let use_ratios = ratios.len() >= 10;
-    for _ in 0..samples {
-        for (k, &i) in leaf_nodes.iter().enumerate() {
-            let nd = &nodes[i];
-            let m = nd.likely as f64;
-            let minutes = match (nd.lo, nd.hi) {
-                (lo, hi) if lo.is_some() || hi.is_some() => {
-                    let lo = lo.map(|v| v as f64).unwrap_or(m.min(hi.unwrap_or(0) as f64));
-                    let hi = hi.map(|v| v as f64).unwrap_or(m.max(lo));
-                    triangular(&mut rng, lo, m, hi) * factor
+    Ok(Job {
+        nodes, idx, span, stuck, leaf_nodes, model, factor, ratios, projects, leaf_p, finishes, on_time, all_done,
+        sx, sxx, sxy, sy, syy, horizon_end, rng: Rng(0x5EED_F0C5), dur: vec![0i64; n], out, done: 0, samples, now, work: model_work,
+    })
+}
+
+    pub fn is_done(&self) -> bool {
+        self.done >= self.samples
+    }
+
+    /// Run up to `max` more samples.
+    pub fn step(&mut self, max: usize) {
+        let use_ratios = self.ratios.len() >= 10;
+        let (nodes, leaf_nodes, factor, now) = (&self.nodes, &self.leaf_nodes, self.factor, self.now);
+        let n = leaf_nodes.len();
+        let np = self.projects.len();
+        let todo = max.min(self.samples - self.done.min(self.samples));
+        for _ in 0..todo {
+            for (k, &i) in leaf_nodes.iter().enumerate() {
+                let nd = &nodes[i];
+                let m = nd.likely as f64;
+                let minutes = match (nd.lo, nd.hi) {
+                    (lo, hi) if lo.is_some() || hi.is_some() => {
+                        let lo = lo.map(|v| v as f64).unwrap_or(m.min(hi.unwrap_or(0) as f64));
+                        let hi = hi.map(|v| v as f64).unwrap_or(m.max(lo));
+                        triangular(&mut self.rng, lo, m, hi) * factor
+                    }
+                    _ if use_ratios => m * self.ratios[(self.rng.next() % self.ratios.len() as u64) as usize],
+                    _ => m * triangular(&mut self.rng, 0.8, 1.0, 2.0) * factor,
+                };
+                self.dur[k] = (minutes * MIN as f64) as i64;
+            }
+            run(&self.model, &self.dur, &mut self.out);
+            let mut pf = vec![i64::MIN; np];
+            let mut ok = vec![true; np];
+            let mut last = i64::MIN;
+            for (k, &i) in leaf_nodes.iter().enumerate() {
+                let f = self.out[k].1;
+                let p = self.leaf_p[k];
+                pf[p] = pf[p].max(f);
+                last = last.max(f);
+                if nodes[i].due.is_some_and(|d| f > d) {
+                    ok[p] = false;
                 }
-                _ if use_ratios => m * ratios[(rng.next() % ratios.len() as u64) as usize],
-                _ => m * triangular(&mut rng, 0.8, 1.0, 2.0) * factor,
-            };
-            dur[k] = (minutes * MIN as f64) as i64;
-        }
-        run(&model, &dur, &mut out);
-        let mut pf = vec![i64::MIN; projects.len()];
-        let mut ok = vec![true; projects.len()];
-        let mut last = i64::MIN;
-        for (k, &i) in leaf_nodes.iter().enumerate() {
-            let f = out[k].1;
-            let p = leaf_p[k];
-            pf[p] = pf[p].max(f);
-            last = last.max(f);
-            if nodes[i].due.is_some_and(|d| f > d) {
-                ok[p] = false;
+            }
+            self.all_done.push(last);
+            for p in 0..np {
+                self.finishes[p].push(pf[p]);
+                if ok[p] {
+                    self.on_time[p] += 1;
+                }
+                let y = (pf[p].min(self.horizon_end) - now) as f64 / 3_600_000.0;
+                self.sy[p] += y;
+                self.syy[p] += y * y;
+            }
+            for k in 0..n {
+                let x = self.dur[k] as f64 / 3_600_000.0;
+                let y = (pf[self.leaf_p[k]].min(self.horizon_end) - now) as f64 / 3_600_000.0;
+                self.sx[k] += x;
+                self.sxx[k] += x * x;
+                self.sxy[k] += x * y;
             }
         }
-        all_done.push(last);
-        for p in 0..projects.len() {
-            finishes[p].push(pf[p]);
-            if ok[p] {
-                on_time[p] += 1;
-            }
-            let y = (pf[p].min(horizon_end) - now) as f64 / 3_600_000.0;
-            sy[p] += y;
-            syy[p] += y * y;
-        }
+        self.done += todo;
+    }
+
+    /// The forecast from the samples run so far (all of them, once `is_done`).
+    pub fn finish(self) -> Sim {
+        let Job { nodes, idx, span, stuck, leaf_nodes, factor, ratios, projects, leaf_p, finishes, on_time, mut all_done, sx, sxx, sxy, sy, syy, done, now, work, .. } = self;
+        let n = leaf_nodes.len();
+        let samples = done;
+        let s = samples.max(1) as f64;
+        let mut sens = vec![0f64; nodes.len()];
         for k in 0..n {
-            let x = dur[k] as f64 / 3_600_000.0;
-            let y = (pf[leaf_p[k]].min(horizon_end) - now) as f64 / 3_600_000.0;
-            sx[k] += x;
-            sxx[k] += x * x;
-            sxy[k] += x * y;
+            let p = leaf_p[k];
+            let cov = sxy[k] / s - (sx[k] / s) * (sy[p] / s);
+            let vx = sxx[k] / s - (sx[k] / s).powi(2);
+            let vy = syy[p] / s - (sy[p] / s).powi(2);
+            if vx > 1e-12 && vy > 1e-12 {
+                sens[leaf_nodes[k]] = (cov / (vx.sqrt() * vy.sqrt())).clamp(0.0, 1.0);
+            }
         }
-    }
-    let s = samples.max(1) as f64;
-    let mut sens = vec![0f64; nodes.len()];
-    for k in 0..n {
-        let p = leaf_p[k];
-        let cov = sxy[k] / s - (sx[k] / s) * (sy[p] / s);
-        let vx = sxx[k] / s - (sx[k] / s).powi(2);
-        let vy = syy[p] / s - (sy[p] / s).powi(2);
-        if vx > 1e-12 && vy > 1e-12 {
-            sens[leaf_nodes[k]] = (cov / (vx.sqrt() * vy.sqrt())).clamp(0.0, 1.0);
+        let mut proj = HashMap::new();
+        for (p, mut f) in finishes.into_iter().enumerate() {
+            f.sort_unstable();
+            proj.insert(projects[p].clone(), (f, on_time[p]));
         }
+        all_done.sort_unstable();
+        Sim { leaves: n, nodes, idx, span, sens, proj, all_done, samples, factor, timed: ratios.len(), stuck, now, work }
     }
-    let mut proj = HashMap::new();
-    for (p, mut f) in finishes.into_iter().enumerate() {
-        f.sort_unstable();
-        proj.insert(projects[p].clone(), (f, on_time[p]));
-    }
-    all_done.sort_unstable();
-    Ok(Sim { leaves: n, nodes, idx, span, sens, proj, all_done, samples, factor, timed: ratios.len(), stuck, now, work })
 }
 
 pub fn quantile(sorted: &[i64], q: f64) -> Option<i64> {

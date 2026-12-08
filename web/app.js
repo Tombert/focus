@@ -2521,28 +2521,47 @@ const TYPED = 'input:not([type]), input[type="text"], input[type="search"], inpu
     if (Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) return; // a scroll, not a tap
     if (document.activeElement?.matches?.("input, textarea, select, [contenteditable]")) return; // keyboard already up
     e.preventDefault(); // no native focus, so no pan
+    const body = el.closest(".sh-b");
+    body.classList.add("kb-pad"); // room to scroll even the last field above the keyboard (fit() removes it)
     const proxy = standIn(el);
-    keyboardSettled().then(() => {
+    keyboardStarted().then(async () => {
       if (document.activeElement !== proxy) return proxy.remove(); // closed or tapped elsewhere meanwhile
-      const body = el.closest(".sh-b"), r = el.getBoundingClientRect(), b = body.getBoundingClientRect();
-      const below = r.bottom + 48 - b.bottom; // room for the hint under a date field
-      if (below > 0) body.scrollTop += below;
-      else if (r.top - 12 < b.top) body.scrollTop -= b.top - (r.top - 12);
+      // iOS gives the keyboard's final size as it starts to rise, and the sheet is only now
+      // shrinking to sit on it: aim for where the keyboard will be, and glide there with it.
+      const vv = window.visualViewport;
+      const bottom = Math.min(vv ? vv.offsetTop + vv.height : innerHeight, body.getBoundingClientRect().bottom);
+      const r = el.getBoundingClientRect(), top = body.getBoundingClientRect().top;
+      let to = body.scrollTop;
+      if (r.bottom + 48 > bottom) to += r.bottom + 48 - bottom; // 48: the hint under a date field
+      else if (r.top - 12 < top) to -= top - (r.top - 12);
+      await glideScroll(body, to, 250);
       handOver(proxy, el);
     });
   }, { passive: false });
 }
-// Resolves once the keyboard has finished appearing: the visual viewport stops resizing.
-function keyboardSettled() {
+// Resolves when the keyboard starts to appear (the visual viewport resizes), or soon anyway (a
+// hardware keyboard resizes nothing).
+function keyboardStarted() {
   return new Promise((res) => {
     const vv = window.visualViewport;
     if (!vv) return setTimeout(res, 50);
-    let quiet;
-    const done = () => { vv.removeEventListener("resize", on); clearTimeout(quiet); clearTimeout(cap); res(); };
-    const on = () => { clearTimeout(quiet); quiet = setTimeout(done, 90); };
-    vv.addEventListener("resize", on);
-    quiet = setTimeout(done, 400); // nothing resized (a hardware keyboard): don't wait for ever
-    const cap = setTimeout(done, 900);
+    const done = () => { vv.removeEventListener("resize", done); clearTimeout(cap); res(); };
+    vv.addEventListener("resize", done);
+    const cap = setTimeout(done, 400);
+  });
+}
+// Scroll in step with the keyboard (about its time; an ease-out like its curve).
+function glideScroll(el, to, ms) {
+  const from = el.scrollTop;
+  if (Math.abs(to - from) < 1) return Promise.resolve();
+  return new Promise((res) => {
+    const t0 = performance.now();
+    const f = (now) => {
+      const t = Math.min(1, (now - t0) / ms);
+      el.scrollTop = from + (to - from) * (1 - (1 - t) ** 3);
+      t < 1 ? requestAnimationFrame(f) : res();
+    };
+    requestAnimationFrame(f);
   });
 }
 function closeSheet() {
@@ -2574,7 +2593,9 @@ if (window.visualViewport) {
     rs.style.setProperty("--kb", kb + "px");
     // Only while typing: pinch zoom also moves the visual viewport.
     const typing = !!document.activeElement?.matches?.("input, textarea, select, [contenteditable]");
-    rs.classList.toggle("kb", typing && (vv.offsetTop > 0 || kb > 0));
+    const on = typing && (vv.offsetTop > 0 || kb > 0);
+    rs.classList.toggle("kb", on);
+    if (!typing && kb === 0) document.querySelectorAll(".kb-pad").forEach((b) => b.classList.remove("kb-pad"));
   };
   vv.addEventListener("resize", fit);
   vv.addEventListener("scroll", fit);

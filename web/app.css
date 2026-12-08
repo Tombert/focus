@@ -470,6 +470,7 @@ a.btn.pri { color: var(--bg); }
 /* TaskPaper */
 textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-size: 4; resize: vertical; white-space: pre; }
 .fld label.chip { text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--fg2); margin: 0; }
+.sh-b.kb-pad { padding-bottom: 60vh; } /* scroll room above the keyboard (sheet field taps in app.js) */
 .sh-b > .hint { font: 12px/1.45 var(--mono); color: var(--dim); margin: 8px 2px 0; }
 
 /* Custom alerts (inspector) */

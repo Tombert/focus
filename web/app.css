@@ -87,6 +87,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 #main {
   flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   padding: 0 var(--sar) calc(96px + var(--sab)) var(--sal); contain: strict;
+  /* Opaque so the page sliding in during a screen change covers the one sliding out. */
+  background: var(--bg);
 }
 
 /* segmented control */
@@ -544,8 +546,8 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 :root[data-nav="fwd"]::view-transition-new(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-in-right; }
 :root[data-nav="back"]::view-transition-old(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-out-right; }
 :root[data-nav="back"]::view-transition-new(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-in-left; }
-:root[data-nav="fwd"]::view-transition-old(title), :root[data-nav="back"]::view-transition-old(title) { animation: .18s ease-out both vt-fade-out; }
-:root[data-nav="fwd"]::view-transition-new(title), :root[data-nav="back"]::view-transition-new(title) { animation: .26s ease-out .06s both vt-fade-in; }
+:root[data-nav="fwd"]::view-transition-old(title), :root[data-nav="back"]::view-transition-old(title) { animation: .12s ease-in both vt-fade-out; }
+:root[data-nav="fwd"]::view-transition-new(title), :root[data-nav="back"]::view-transition-new(title) { animation: .2s ease-out .12s both vt-fade-in; }
 :root[data-nav="fade"]::view-transition-old(main) { animation: .14s ease-out both vt-fade-out; }
 :root[data-nav="fade"]::view-transition-new(main) { animation: .2s ease-out both vt-fade-in; }
 @keyframes vt-out-left { to { transform: translateX(-28%); opacity: .4; } }

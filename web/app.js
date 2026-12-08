@@ -2378,6 +2378,9 @@ function closeSheet() {
   $(".focus-proxy")?.remove(); // closed mid-slide: drop the stand-in (and the keyboard)
   const sh = $("#sheet");
   if (sh.hidden) return closeDock();
+  // With the keyboard up (Quick Open, Quick Entry), sliding down raced the keyboard going down
+  // and the sheet resizing under it; fade out instead.
+  if (document.documentElement.classList.contains("kb") || sh.classList.contains("palette")) sh.classList.add("fade-out");
   const cb = sheetStack.pop();
   sheetStack = [];
   if (document.activeElement && sh.contains(document.activeElement)) document.activeElement.blur();

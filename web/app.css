@@ -537,6 +537,10 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 :root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); }
 /* Wide screens: sheets are floating cards; they fade and settle in place rather than slide
    from the bottom edge (a palette near the top would otherwise slide most of the way down). */
+/* Closing with the keyboard up (closeSheet): a short drop and fade rather than a slide. */
+@media (max-width: 759px) {
+  #sheet.fade-out:not(.on) { transform: translateY(24px); opacity: 0; transition: transform .2s ease-in, opacity .16s ease-in; }
+}
 /* Stand-in that raises the keyboard while a sheet slides up (focusAfterSlide): at the top of the
    screen so iOS doesn't pan, 16px so it doesn't zoom, invisible. */
 .focus-proxy { position: fixed; top: calc(var(--sat) + 8px); left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }

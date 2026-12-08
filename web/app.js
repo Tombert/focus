@@ -1427,24 +1427,41 @@ function wireTimelineBar(el, x, DAYW, t0, m) {
   });
   el.addEventListener("touchmove", (e) => { if (el.classList.contains("drag")) e.preventDefault(); }, { passive: false });
 }
-// On-time odds next to projects with due dates (Projects, Review), computed after the list shows.
+// On-time odds next to projects with due dates (Projects, Review). The forecast behind them is a
+// simulation that can take a moment, so the last figures (kept across launches) are drawn with the
+// list, in the same frame, and then refreshed in the background.
 let oddsTimer = null;
-function oddsBadges(tok) {
-  clearTimeout(oddsTimer);
-  oddsTimer = setTimeout(async () => {
-    const rows = [...main.querySelectorAll('.row[data-ip="1"]')];
-    if (!rows.length || tok !== renderToken) return;
-    const odds = await rpc("timeline.odds").catch(() => null);
-    if (!odds || tok !== renderToken) return;
-    for (const row of main.querySelectorAll('.row[data-ip="1"]')) {
-      const o = odds[row.dataset.id];
-      if (!o || o.onTime == null || row.querySelector(".odds")) continue;
+let oddsCache = lsGet("odds", null);
+function paintOdds(odds) {
+  for (const row of main.querySelectorAll('.row[data-ip="1"]')) {
+    const o = odds[row.dataset.id];
+    let badge = row.querySelector(".odds");
+    if (!o || o.onTime == null) { badge?.remove(); continue; }
+    const cls = `odds ${oddsClass(o.onTime)}`, txt = `${pct(o.onTime)} on time`;
+    const title = `Chance of meeting its due dates; likely done ${fmtDay(o.p50)}`;
+    if (!badge) {
       const bd = row.querySelector(".bd");
       let mt = bd.querySelector(".mt");
       if (!mt) { mt = document.createElement("div"); mt.className = "mt"; bd.append(mt); }
-      mt.insertAdjacentHTML("beforeend", `<span class="odds ${oddsClass(o.onTime)}" title="Chance of meeting its due dates; likely done ${esc(fmtDay(o.p50))}">${pct(o.onTime)} on time</span>`);
+      badge = document.createElement("span");
+      mt.append(badge);
     }
-  }, 400);
+    if (badge.className !== cls) badge.className = cls;
+    if (badge.textContent !== txt) badge.textContent = txt;
+    if (badge.title !== title) badge.title = title;
+  }
+}
+function oddsBadges(tok) {
+  if (oddsCache) paintOdds(oddsCache);
+  clearTimeout(oddsTimer);
+  oddsTimer = setTimeout(async () => {
+    if (!main.querySelector('.row[data-ip="1"]') || tok !== renderToken) return;
+    const odds = await rpc("timeline.odds").catch(() => null);
+    if (!odds) return;
+    oddsCache = odds;
+    lsSet("odds", odds);
+    if (tok === renderToken) paintOdds(odds);
+  }, 60);
 }
 
 // ------------------------------------------------------------------ planning (inspector) and timer

@@ -537,6 +537,9 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 :root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); }
 /* Wide screens: sheets are floating cards; they fade and settle in place rather than slide
    from the bottom edge (a palette near the top would otherwise slide most of the way down). */
+/* Stand-in that raises the keyboard while a sheet slides up (focusAfterSlide): at the top of the
+   screen so iOS doesn't pan, 16px so it doesn't zoom, invisible. */
+.focus-proxy { position: fixed; top: calc(var(--sat) + 8px); left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
 @media (min-width: 760px) {
   #sheet { transform: translateY(10px) scale(.98); opacity: 0; transition: transform .18s cubic-bezier(.2,.8,.2,1), opacity .14s ease-out; }
   #sheet.on { transform: none; opacity: 1; }

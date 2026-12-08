@@ -2248,7 +2248,7 @@ async function quickOpen() {
   sh.classList.add("palette");
   const inp = sh.querySelector("input");
   const list = sh.querySelector(".qol");
-  setTimeout(() => inp.focus(), 30);
+  focusAfterSlide(sh, inp);
   const [h, pj, tg] = await Promise.all([rpc("home"), rpc("projects", { unfocused: true }), rpc("tags")]);
   const tagPath = (t) => { const p = []; let x = t.parent; while (x && p.length < 8) { const pt = tg.tags.find((y) => y.id === x); if (!pt) break; p.unshift(pt.name); x = pt.parent; } return p.join(" › "); };
   const all = [
@@ -2337,7 +2337,45 @@ function openSheet(html, { full = false, onClose, dock = false } = {}) {
   sc.classList.add("on");
   return sh;
 }
+// iOS pans the whole page to keep a focused field above the keyboard. A field focused while its
+// sheet is still sliding up is low on the screen, where the keyboard goes, so the page jumped
+// mid-slide ("slides up, glitches, slides up again"). Instead the keyboard is raised at once by
+// focusing an invisible stand-in at the top of the screen (in the tap: iOS only shows the
+// keyboard for focus inside a tap), and the real field takes over, keyboard still up, when the
+// sheet is in place. Anything typed meanwhile moves over with it.
+function focusAfterSlide(sh, el) {
+  if (desk.matches || !matchMedia("(hover: none)").matches) return el.focus({ preventScroll: true });
+  $(".focus-proxy")?.remove();
+  const proxy = document.createElement("input");
+  for (const a of ["type", "enterkeyhint", "autocapitalize", "autocomplete", "autocorrect", "inputmode", "spellcheck"]) {
+    if (el.hasAttribute(a)) proxy.setAttribute(a, el.getAttribute(a));
+  }
+  proxy.className = "focus-proxy";
+  proxy.tabIndex = -1;
+  proxy.setAttribute("aria-hidden", "true");
+  document.body.append(proxy);
+  proxy.focus({ preventScroll: true });
+  let done = false;
+  const onEnd = (e) => { if (e.target === sh && e.propertyName === "transform") handoff(); };
+  const handoff = () => {
+    if (done) return;
+    done = true;
+    sh.removeEventListener("transitionend", onEnd);
+    if (document.activeElement === proxy && sh.contains(el)) {
+      if (proxy.value) {
+        el.value = proxy.value + el.value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      el.focus({ preventScroll: true });
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+    }
+    proxy.remove();
+  };
+  sh.addEventListener("transitionend", onEnd);
+  setTimeout(handoff, 450); // in case the transition doesn't end (interrupted, reduced motion)
+}
 function closeSheet() {
+  $(".focus-proxy")?.remove(); // closed mid-slide: drop the stand-in (and the keyboard)
   const sh = $("#sheet");
   if (sh.hidden) return closeDock();
   const cb = sheetStack.pop();

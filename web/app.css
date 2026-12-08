@@ -535,7 +535,11 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 #sheet { transition: transform .3s cubic-bezier(.2,.9,.25,1); }
 /* Keep sheets inside the area the keyboard leaves visible (see fit() in app.js). */
 :root.kb #sheet { bottom: var(--kb); padding-bottom: 0; max-height: calc(var(--vvh) - var(--sat) - 10px); }
-:root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); max-height: none; } /* top and bottom set its height; "none" → a cap can't animate */
+/* Full-height sheets stay put and the keyboard slides over their bottom, as in native apps:
+   shrinking them as it rose cut off content that then scrolled back (stutter). Their body gets
+   the keyboard's height as extra scroll room instead, so anything can be scrolled above it. */
+:root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); bottom: 0; max-height: none; }
+:root.kb #sheet.full .sh-b { padding-bottom: calc(var(--kb) + 24px); }
 /* Phones: iOS reports the keyboard's final size as it starts to slide, so the sheet moves with
    it, in about the keyboard's own time and curve, rather than jumping ahead of it. */
 @media (max-width: 759px) {

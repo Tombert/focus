@@ -64,8 +64,9 @@ const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); ret
 const settings = { "due.hour": 17, "defer.hour": 0, "soon.days": 2, "plan.start": 9, "plan.end": 18, "plan.days": "12345" };
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-// Running inside the iOS app (Capacitor, see native/): native haptics and notifications.
+// Running inside the iPhone or Android app (Capacitor, see native/): native haptics and notifications.
 const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+const ANDROID = NATIVE && window.Capacitor.getPlatform?.() === "android";
 const plugin = (name) => (NATIVE ? window.Capacitor.Plugins?.[name] : null);
 
 const fmtTime = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -217,7 +218,7 @@ async function render(fresh) {
 
 let refreshQueued = false;
 function refresh() {
-  scheduleNativeSoon(); // every change redraws; the iPhone app's reminders follow (debounced)
+  scheduleNativeSoon(); // every change redraws; the app's reminders follow (debounced)
   if (refreshQueued) return;
   refreshQueued = true;
   requestAnimationFrame(async () => {
@@ -1886,7 +1887,7 @@ function updateBadge() {
   }, 300);
 }
 const badgeStatus = () => {
-  if (NATIVE) return "Not available in the iPhone app yet.";
+  if (NATIVE) return "Not available in the app yet.";
   if (!("setAppBadge" in navigator)) return "This browser can't badge app icons. On iPhone, add Focus to the Home Screen first.";
   if (badgeMode() === "off") return "";
   if (!("Notification" in window)) return "Shown on the app icon while the app is open.";
@@ -1969,6 +1970,10 @@ async function scheduleNative() {
     if (sig === nativeSig) return;
     const pending = (await LN.getPending()).notifications || [];
     if (pending.length) await LN.cancel({ notifications: pending.map((n) => ({ id: n.id })) });
+    // Android: without exact-alarm access the plugin opens the "Alarms & reminders" settings
+    // screen on every schedule call; the app declares USE_EXACT_ALARM, but fall back to inexact
+    // times rather than ever bouncing the user to settings.
+    const exact = !ANDROID || (await LN.checkExactNotificationSetting?.().catch(() => null))?.exact_alarm !== "denied";
     if (list.length) {
       await LN.schedule({
         notifications: list.map((x, i) => ({
@@ -1976,6 +1981,7 @@ async function scheduleNative() {
           title: x.name,
           body: (x.kind === "alert" ? (x.due != null ? `Due ${fmtDate(x.due, { tz: x.tz })}` : "Reminder") : `${REM_VERB[x.kind]} ${fmtDate(x.at, { tz: x.tz })}`) + (x.in ? " · " + x.in : ""),
           schedule: { at: new Date(x.at), allowWhileIdle: true },
+          isExactNotification: exact,
           extra: { id: x.id },
         })),
       });
@@ -1991,7 +1997,7 @@ if (NATIVE) {
   LN?.addListener("localNotificationActionPerformed", (e) => { const id = e.notification?.extra?.id; if (id) ready.then(() => openInspector(id)); });
 }
 async function checkReminders() {
-  if (NATIVE) return scheduleNative(); // iOS delivers them; nothing to poll
+  if (NATIVE) return scheduleNative(); // the OS delivers them; nothing to poll
   if (!notifyOn()) return;
   await ready;
   const run = async () => {
@@ -2029,7 +2035,7 @@ function setNotify(cfg) {
 const notifyStatus = () => {
   if (NATIVE) {
     if (!notifyCfg().on) return "";
-    if (nativePerm === "denied") return "Blocked: allow notifications for Focus in iOS Settings → Notifications.";
+    if (nativePerm === "denied") return ANDROID ? "Blocked: allow notifications in Android Settings → Apps → Focus → Notifications." : "Blocked: allow notifications for Focus in iOS Settings → Notifications.";
     if (nativePerm !== "granted") return "Waiting for permission: turn the switch off and on to be asked again.";
     return "Scheduled on this iPhone, so they arrive when Focus is closed and offline. Opening Focus or any change refreshes the next 60.";
   }
@@ -2288,6 +2294,13 @@ addEventListener("keydown", (e) => {
   if ($("#sheet").classList.contains("on") || !$("#dock").hidden) return closeSheet();
   if (sel.on) return exitSelect();
   markCurrent(null);
+});
+// Android back button: close a sheet or leave selection like Escape, else go back, else leave.
+if (ANDROID) plugin("App")?.addListener("backButton", ({ canGoBack }) => {
+  if ($("#sheet").classList.contains("on") || !$("#dock").hidden) return closeSheet();
+  if (sel.on) return exitSelect();
+  if (canGoBack) history.back();
+  else plugin("App").exitApp();
 });
 
 const sheetHead = (title, right = "") =>

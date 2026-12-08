@@ -1,11 +1,13 @@
 {
   "name": "focus-native",
   "private": true,
-  "description": "Capacitor shell for the Focus PWA (iOS). Web assets come from `nix build` (copied into www/).",
+  "description": "Capacitor shell for the Focus PWA (iOS and Android). Web assets come from `nix build` (copied into www/).",
   "scripts": {
-    "sync": "cap sync ios"
+    "sync": "cap sync"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.1.1",
     "@capacitor/haptics": "^9.0.0",
     "@capacitor/ios": "^9.1.1",

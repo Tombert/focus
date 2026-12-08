@@ -33,27 +33,55 @@ as a bcrypt htpasswd Secret.
 
 In the app: Settings → server `https://<your hostname>/dav/`, plus that user and password.
 
-## iPhone app (Capacitor)
+## Phone apps (Capacitor)
 
-`native/` wraps the same build in a native iOS app with [Capacitor](https://capacitorjs.com).
-It bundles the web app, so it starts offline, and adds what an iPhone web app can't do well:
+`native/` wraps the same build in native iPhone and Android apps with
+[Capacitor](https://capacitorjs.com). They bundle the web app, so they start offline, and add
+what a phone web app can't do well:
 
 - **Notifications**: the next 60 reminders (due, planned, available, custom alerts) are
-  scheduled with iOS, so they arrive when Focus is closed and offline. Any change, sync or
-  opening the app refreshes them; tapping one opens the item.
+  scheduled with the system, so they arrive when Focus is closed and offline. Any change, sync
+  or opening the app refreshes them; tapping one opens the item. On Android they ring at their
+  exact times (the app declares `USE_EXACT_ALARM`); if a system denies that, they fall back to
+  approximate times rather than sending you to settings.
 - **Haptics**: the system haptic engine.
+- **Android back button**: closes a sheet, then goes back, then leaves the app.
 
-It keeps its own local database and syncs through WebDAV like any other device. It runs at
-the origin `capacitor://localhost`, so the WebDAV server must allow that origin by CORS, with
-the preflight `OPTIONS` allowed without a login. `deploy/httpd.conf` does this; for other
-servers see the CORS example above.
+Each keeps its own local database and syncs through WebDAV like any other device. They run at
+the origins `capacitor://localhost` (iPhone) and `https://localhost` (Android), so the WebDAV
+server must allow those by CORS, with the preflight `OPTIONS` allowed without a login.
+`deploy/httpd.conf` does this; for other servers see the CORS example above.
 
-### Building without a Mac
+### Builds and releases
 
-`.github/workflows/ios.yml` builds the web app with Nix on Linux, then the iOS app on
-GitHub's macOS runner. Without Apple credentials it produces an unsigned
-`Focus.ipa`, publishes it as a GitHub Release (the five newest are kept) and updates a
-SideStore/AltStore source. Two ways onto an iPhone:
+`.github/workflows/ios.yml` (the name is historical: GitHub numbers runs per workflow file, and
+the run number is the version) builds the web app with Nix on Linux, then the iPhone app on
+GitHub's macOS runner and the Android app on Linux. On `main` it publishes one GitHub Release,
+"Focus 1.0.N", with `Focus.apk` and `Focus.ipa` (the five newest are kept), and updates a
+SideStore/AltStore source.
+
+### Android
+
+Download `Focus.apk` from the latest release on the phone and open it (allow your browser to
+install apps when asked). To get updates automatically, add this repository's URL in
+[Obtainium](https://github.com/ImranR98/Obtainium). No expiry, no computer.
+
+CI signs the APK with a key from two repository secrets: `ANDROID_KEYSTORE_B64` (the `.jks`,
+base64) and `ANDROID_KEYSTORE_PASSWORD`. Make one once and keep it (Android only installs an
+update signed with the key the app was installed with):
+
+```sh
+keytool -genkeypair -keystore release.jks -storetype PKCS12 -alias focus -keyalg RSA \
+  -keysize 4096 -validity 36500 -dname "CN=Focus"
+base64 -w0 release.jks | gh secret set ANDROID_KEYSTORE_B64
+gh secret set ANDROID_KEYSTORE_PASSWORD
+```
+
+Without the secrets CI makes a debug APK (an artifact of the run, not released).
+
+### iPhone without a Mac
+
+Without Apple credentials CI produces an unsigned `Focus.ipa`. Two ways onto an iPhone:
 
 **SideStore (free Apple ID, no Mac).** SideStore is an AltStore fork that re-signs apps on the
 phone, so after setup no computer is needed.
@@ -82,7 +110,7 @@ Local notifications work with a free Apple ID; nothing in Focus needs push entit
    **Admin** role (needed for cloud signing). Download the `.p8`.
 5. Add repository secrets: `APPLE_TEAM_ID` (Membership details), `ASC_KEY_ID`,
    `ASC_ISSUER_ID`, and `ASC_KEY_P8` (the whole `.p8` file).
-6. Run the workflow (Actions → iOS app → Run workflow, or push). It signs with
+6. Run the workflow (Actions → Phone apps → Run workflow, or push). It signs with
    Apple-managed certificates and uploads the build; it appears in TestFlight after Apple's
    processing (often 10–30 minutes). Add yourself as an internal tester and install it with
    the TestFlight app. Each build may ask an export-compliance question in App Store Connect.
@@ -91,7 +119,7 @@ Local work on the native project (Node 24):
 
 ```sh
 nix build && cd native && rm -rf www && cp -rL ../result www && chmod -R u+w www
-nix shell nixpkgs#nodejs_24 -c sh -c 'npm ci && npx cap sync ios'
+nix shell nixpkgs#nodejs_24 -c sh -c 'npm ci && npx cap sync'
 ```
 
 ## Architecture

@@ -1,12 +1,16 @@
-# Builds the iPhone app (Capacitor, native/) without a Mac of your own:
+# Builds the phone apps (Capacitor, native/) without a Mac of your own:
 #   1. the web app with Nix on Linux (same output as the PWA),
-#   2. the iOS app on GitHub's macOS runner.
-# Without Apple secrets it makes an unsigned Focus.ipa, publishes it as a GitHub Release, and
-# updates the SideStore/AltStore source (release "sidestore-source", source.json), so SideStore
-# re-signs and updates it on the phone. With the secrets it signs and uploads to TestFlight.
-# Secrets (repo Settings → Secrets → Actions): APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID,
-# ASC_KEY_P8 (the App Store Connect API key's .p8 contents). See README → iPhone app.
-name: iOS app
+#   2. the iPhone app on GitHub's macOS runner and the Android app on Linux,
+#   3. on main, one GitHub Release "Focus 1.0.N" with both: Focus.apk (signed, install directly
+#      or follow with Obtainium) and Focus.ipa (unsigned; SideStore re-signs it). It also updates
+#      the SideStore/AltStore source (release "sidestore-source", source.json).
+# iPhone with Apple secrets instead signs and uploads to TestFlight: APPLE_TEAM_ID, ASC_KEY_ID,
+# ASC_ISSUER_ID, ASC_KEY_P8 (the App Store Connect API key's .p8 contents).
+# Android signing: ANDROID_KEYSTORE_B64 (base64 of the .jks) and ANDROID_KEYSTORE_PASSWORD; keep
+# the same key forever, Android only updates an app signed with the key it was installed with.
+# See README → Phone apps. (The file keeps its old name: GitHub numbers runs per file, and the
+# run number is the app's version.)
+name: Phone apps
 permissions:
   contents: write # releases
 
@@ -56,24 +60,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: Focus-ipa, path: Focus.ipa, retention-days: 14 }
 
-      - name: Release and update the SideStore source
-        if: env.ASC_KEY_ID == '' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="ios-$GITHUB_RUN_NUMBER"
-          MSG=$(git log -1 --format=%s)
-          gh release create "$TAG" Focus.ipa --title "Focus for iPhone 1.0.$GITHUB_RUN_NUMBER" \
-            --notes "$MSG (unsigned: install with SideStore, AltStore or another tool that re-signs)" --latest
-          python3 native/sidestore-source.py "$GITHUB_REPOSITORY" "$TAG" "1.0.$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER" \
-            "$(stat -f%z Focus.ipa)" "$MSG" > source.json
-          gh release view sidestore-source >/dev/null 2>&1 || gh release create sidestore-source --title "SideStore source" \
-            --notes "Add this source in SideStore: https://github.com/$GITHUB_REPOSITORY/releases/download/sidestore-source/source.json" --latest=false
-          gh release upload sidestore-source source.json --clobber
-          # Keep the five newest builds.
-          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^ios-' | sort -t- -k2 -rn | tail -n +6 |
-            xargs -r -n1 gh release delete --yes --cleanup-tag
-
       - name: Archive, sign and upload to TestFlight
         if: env.ASC_KEY_ID != ''
         run: |
@@ -96,3 +82,71 @@ jobs:
           xcodebuild -exportArchive -archivePath build/Focus.xcarchive -exportOptionsPlist build/export.plist \
             -exportPath build/export "${AUTH[@]}"
           rm -f "$KEY"
+
+  android:
+    needs: web
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      FOCUS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      FOCUS_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: site, path: native/www }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: native/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Capacitor sync
+        working-directory: native
+        run: npm ci && npx cap sync android
+      - name: Build
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/focus.jks"
+            export FOCUS_KEYSTORE="$RUNNER_TEMP/focus.jks"
+            (cd native/android && ./gradlew --no-daemon -q assembleRelease)
+            cp native/android/app/build/outputs/apk/release/app-release.apk Focus.apk
+            rm -f "$RUNNER_TEMP/focus.jks"
+          else
+            # No key: a debug build to try out (not released; updates need the same key).
+            (cd native/android && ./gradlew --no-daemon -q assembleDebug)
+            cp native/android/app/build/outputs/apk/debug/app-debug.apk Focus-debug.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with: { name: Focus-apk, path: "Focus*.apk", retention-days: 14 }
+
+  release:
+    needs: [ios, android]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      N: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: Focus-*, merge-multiple: true }
+      - name: Release and update the SideStore source
+        run: |
+          FILES=()
+          [ -f Focus.apk ] && FILES+=(Focus.apk)
+          [ -f Focus.ipa ] && FILES+=(Focus.ipa)
+          [ ${#FILES[@]} -gt 0 ] || { echo "nothing to release"; exit 0; }
+          TAG="v1.0.$N"
+          MSG=$(git log -1 --format=%s)
+          gh release create "$TAG" "${FILES[@]}" --title "Focus 1.0.$N" --latest --notes "$MSG
+
+          - Android: install Focus.apk (or follow this repo's releases with Obtainium).
+          - iPhone: Focus.ipa is unsigned; install it with SideStore (see the README)."
+          if [ -f Focus.ipa ]; then
+            python3 native/sidestore-source.py "$GITHUB_REPOSITORY" "$TAG" "1.0.$N" "$N" "$(stat -c%s Focus.ipa)" "$MSG" > source.json
+            gh release view sidestore-source >/dev/null 2>&1 || gh release create sidestore-source --title "SideStore source" \
+              --notes "Add this source in SideStore: https://github.com/$GITHUB_REPOSITORY/releases/download/sidestore-source/source.json" --latest=false
+            gh release upload sidestore-source source.json --clobber
+          fi
+          # Keep the five newest builds (older ones were tagged ios-N).
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep -E '^(ios-[0-9]+|v1\.0\.[0-9]+)$' |
+            sed -E 's/^.*[-.]([0-9]+)$/\1 &/' | sort -rn | tail -n +6 | cut -d' ' -f2 |
+            xargs -r -n1 gh release delete --yes --cleanup-tag

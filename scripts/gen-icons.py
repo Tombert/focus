@@ -10,13 +10,20 @@ def seg_dist(px, py, ax, ay, bx, by):
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 def shade(u, v, maskable):
-    # u, v in [0,1]; returns RGBA
-    r = 0.0 if maskable else 0.22
-    qx, qy = abs(u - 0.5) - (0.5 - r), abs(v - 0.5) - (0.5 - r)
-    outside = math.hypot(max(qx, 0), max(qy, 0)) - r
-    if outside > 0:
-        return None
-    col = BG
+    # u, v in [0,1]; returns RGBA. maskable: True (full bleed), False (rounded square),
+    # "circle", or "fg" (ring and check only, on transparent, for Android adaptive icons).
+    if maskable == "fg":
+        u, v = 0.5 + (u - 0.5) * 1.25, 0.5 + (v - 0.5) * 1.25
+    elif maskable == "circle":
+        if math.hypot(u - 0.5, v - 0.5) > 0.5:
+            return None
+    else:
+        r = 0.0 if maskable else 0.22
+        qx, qy = abs(u - 0.5) - (0.5 - r), abs(v - 0.5) - (0.5 - r)
+        outside = math.hypot(max(qx, 0), max(qy, 0)) - r
+        if outside > 0:
+            return None
+    col = None if maskable == "fg" else BG
     d = math.hypot(u - 0.5, v - 0.5)
     if abs(d - 0.30) < 0.045:
         col = RING
@@ -53,6 +60,18 @@ if sys.argv[1] == "--ios":
     # App Store icon: 1024 px, full-bleed, no alpha channel (iOS applies the rounding).
     with open(sys.argv[2], "wb") as f:
         f.write(render(1024, True, 2, alpha=False))
+    sys.exit(0)
+if sys.argv[1] == "--android":
+    # Launcher icons for res/: legacy (rounded square, circle) and adaptive foregrounds; the
+    # adaptive background is the colour in values/ic_launcher_background.xml.
+    res = sys.argv[2]
+    for dpi, k in [("mdpi", 1), ("hdpi", 1.5), ("xhdpi", 2), ("xxhdpi", 3), ("xxxhdpi", 4)]:
+        d = os.path.join(res, "mipmap-" + dpi)
+        os.makedirs(d, exist_ok=True)
+        for name, size, mask in [("ic_launcher.png", int(48 * k), False), ("ic_launcher_round.png", int(48 * k), "circle"),
+                                 ("ic_launcher_foreground.png", int(108 * k), "fg")]:
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(render(size, mask, 3))
     sys.exit(0)
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)

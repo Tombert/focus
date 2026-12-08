@@ -2459,8 +2459,10 @@ function openSheet(html, { full = false, onClose, dock = false } = {}) {
 // focusing an invisible stand-in at the top of the screen (in the tap: iOS only shows the
 // keyboard for focus inside a tap), and the real field takes over, keyboard still up, when the
 // sheet is in place. Anything typed meanwhile moves over with it.
-function focusAfterSlide(sh, el) {
-  if (desk.matches || !matchMedia("(hover: none)").matches) return el.focus({ preventScroll: true });
+const touchUI = () => !desk.matches && matchMedia("(hover: none)").matches;
+// An invisible field at the top of the screen, focused at once (inside the tap) to raise the
+// keyboard where iOS has no reason to pan the page.
+function standIn(el) {
   $(".focus-proxy")?.remove();
   const proxy = document.createElement("input");
   for (const a of ["type", "enterkeyhint", "autocapitalize", "autocomplete", "autocorrect", "inputmode", "spellcheck"]) {
@@ -2471,24 +2473,77 @@ function focusAfterSlide(sh, el) {
   proxy.setAttribute("aria-hidden", "true");
   document.body.append(proxy);
   proxy.focus({ preventScroll: true });
+  return proxy;
+}
+// The real field takes over (the keyboard stays up), with anything typed meanwhile added to it.
+function handOver(proxy, el) {
+  if (document.activeElement === proxy && el.isConnected && $("#sheet").contains(el)) {
+    if (proxy.value) {
+      el.value += proxy.value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    el.focus({ preventScroll: true });
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+  }
+  proxy.remove();
+}
+function focusAfterSlide(sh, el) {
+  if (!touchUI()) return el.focus({ preventScroll: true });
+  const proxy = standIn(el);
   let done = false;
   const onEnd = (e) => { if (e.target === sh && e.propertyName === "transform") handoff(); };
   const handoff = () => {
     if (done) return;
     done = true;
     sh.removeEventListener("transitionend", onEnd);
-    if (document.activeElement === proxy && sh.contains(el)) {
-      if (proxy.value) {
-        el.value = proxy.value + el.value;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      el.focus({ preventScroll: true });
-      try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
-    }
-    proxy.remove();
+    handOver(proxy, el);
   };
   sh.addEventListener("transitionend", onEnd);
   setTimeout(handoff, 450); // in case the transition doesn't end (interrupted, reduced motion)
+}
+// Tapping a field in a sheet (the inspector's dates, say) with no keyboard up: iOS panned the page
+// to clear the rising keyboard while the sheet moved up to sit on it (:root.kb), so the two fought
+// (jitter) and the field could end up under the keyboard. Instead: raise the keyboard with the
+// stand-in, let the sheet settle above it, scroll the field into view inside the sheet, then hand
+// over. Once the keyboard is up, moving between fields is left to iOS. (The caret goes to the end,
+// not where the tap was.)
+const TYPED = 'input:not([type]), input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="number"], input[type="tel"], input[type="password"], textarea';
+{
+  const sh = $("#sheet");
+  let t0 = null;
+  sh.addEventListener("touchstart", (e) => {
+    t0 = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  sh.addEventListener("touchend", (e) => {
+    const el = e.target.closest?.(TYPED);
+    const t = e.changedTouches[0];
+    if (!el || !t0 || el.readOnly || el.disabled || !touchUI() || !el.closest(".sh-b")) return;
+    if (Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) return; // a scroll, not a tap
+    if (document.activeElement?.matches?.("input, textarea, select, [contenteditable]")) return; // keyboard already up
+    e.preventDefault(); // no native focus, so no pan
+    const proxy = standIn(el);
+    keyboardSettled().then(() => {
+      if (document.activeElement !== proxy) return proxy.remove(); // closed or tapped elsewhere meanwhile
+      const body = el.closest(".sh-b"), r = el.getBoundingClientRect(), b = body.getBoundingClientRect();
+      const below = r.bottom + 48 - b.bottom; // room for the hint under a date field
+      if (below > 0) body.scrollTop += below;
+      else if (r.top - 12 < b.top) body.scrollTop -= b.top - (r.top - 12);
+      handOver(proxy, el);
+    });
+  }, { passive: false });
+}
+// Resolves once the keyboard has finished appearing: the visual viewport stops resizing.
+function keyboardSettled() {
+  return new Promise((res) => {
+    const vv = window.visualViewport;
+    if (!vv) return setTimeout(res, 50);
+    let quiet;
+    const done = () => { vv.removeEventListener("resize", on); clearTimeout(quiet); clearTimeout(cap); res(); };
+    const on = () => { clearTimeout(quiet); quiet = setTimeout(done, 90); };
+    vv.addEventListener("resize", on);
+    quiet = setTimeout(done, 400); // nothing resized (a hardware keyboard): don't wait for ever
+    const cap = setTimeout(done, 900);
+  });
 }
 function closeSheet() {
   $(".focus-proxy")?.remove(); // closed mid-slide: drop the stand-in (and the keyboard)

@@ -28,7 +28,11 @@ worker.onmessage = (e) => {
   o.err !== undefined ? p.rej(new Error(o.err)) : p.res(o.ok);
 };
 
+// Counts calls that change data, so a screen can tell whether anything changed while it was open.
+let writeSeq = 0;
+const WRITE_OP = /^(undo|redo|attach\.put|attach\.delete)$|\.(update|set|setTags|complete|drop|delete|create|move|indent|outdent|toProject|reviewed|rename|addTime|setTimeZone|restore|undelete|use|save|apply|run|discard|import|importTodos)$/;
 function rpc(op, args, transfer = []) {
+  if (WRITE_OP.test(op)) writeSeq++;
   // Completing the item being timed stops the timer first, so its time counts.
   if (op === "task.complete" && args?.done !== false && typeof timerState === "function") {
     const tm = timerState();
@@ -69,7 +73,19 @@ const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const ANDROID = NATIVE && window.Capacitor.getPlatform?.() === "android";
 const plugin = (name) => (NATIVE ? window.Capacitor.Plugins?.[name] : null);
 
-const fmtTime = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+// Date formatters are made once and reused: toLocale*String builds a new formatter on every
+// call, which was a fifth of the time spent drawing a screen. A formatter captures the device's
+// time zone when it's made, so they're rebuilt when that changes (deviceTzChanged).
+const dtfs = new Map();
+function dtf(o) {
+  const k = JSON.stringify(o);
+  let f = dtfs.get(k);
+  if (!f) dtfs.set(k, (f = new Intl.DateTimeFormat(undefined, o)));
+  return f;
+}
+const F_TIME = { hour: "numeric", minute: "2-digit" }, F_MD = { month: "short", day: "numeric" }, F_YMD = { year: "numeric", month: "short", day: "numeric" };
+const F_WD = { weekday: "short" }, F_WMD = { weekday: "short", month: "short", day: "numeric" };
+const fmtTime = (d) => dtf(F_TIME).format(d);
 // Time zones: a project can show its dates in its own zone (e.g. a trip abroad).
 // Re-read when the app comes back or once a minute: phones change zone when you land, and
 // a project in the zone you're now in must stop showing as foreign ("9:00 AM Tokyo").
@@ -78,6 +94,7 @@ function deviceTzChanged() {
   const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (z === DEVICE_TZ) return false;
   DEVICE_TZ = z;
+  dtfs.clear();
   return true;
 }
 const tzFmts = new Map();
@@ -108,21 +125,21 @@ function fmtDate(ms, { time = true, tz } = {}) {
   let s;
   // "Today"/"Tomorrow"/weekdays would count from the other zone's calendar, which misleads
   // when it's a different day there; show plain dates instead.
-  if (foreign) s = d.toLocaleDateString([], d.getFullYear() === new Date().getFullYear() ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
+  if (foreign) s = dtf(d.getFullYear() === new Date().getFullYear() ? F_MD : F_YMD).format(d);
   else if (diff === 0) s = "Today";
   else if (diff === 1) s = "Tomorrow";
   else if (diff === -1) s = "Yesterday";
-  else if (diff > 1 && diff < 7) s = d.toLocaleDateString([], { weekday: "short" });
-  else if (d.getFullYear() === new Date().getFullYear()) s = d.toLocaleDateString([], { month: "short", day: "numeric" });
-  else s = d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  else if (diff > 1 && diff < 7) s = dtf(F_WD).format(d);
+  else if (d.getFullYear() === new Date().getFullYear()) s = dtf(F_MD).format(d);
+  else s = dtf(F_YMD).format(d);
   if (time && (d.getHours() || d.getMinutes())) s += " " + fmtTime(d) + (foreign ? " " + tzCity(tz) : "");
   return s;
 }
 function fmtFull(ms, tz) {
   if (ms == null) return "";
   const o = { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" };
-  if (!foreignTz(tz)) return new Date(ms).toLocaleString([], o);
-  return new Date(ms).toLocaleString([], { ...o, timeZone: tz }) + " " + tzCity(tz);
+  if (!foreignTz(tz)) return dtf(o).format(ms);
+  return dtf({ ...o, timeZone: tz }).format(ms) + " " + tzCity(tz);
 }
 const fmtEst = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`);
 
@@ -193,7 +210,7 @@ function go(...parts) {
 }
 addEventListener("hashchange", () => {
   exitSelect(); closeSheet(); closeDock(); cursor = null;
-  withTransition(navDirection(location.hash), () => render(true));
+  slideTo(navDirection(location.hash), () => render(true));
 });
 $("#back").onclick = () => (history.length > 1 ? history.back() : go("home"));
 
@@ -216,8 +233,10 @@ async function render(fresh) {
   if (fresh && tok === renderToken) $("#main").scrollTop = nav.scroll[location.hash] || 0;
 }
 
+let inspPre = null; // { id, p }: item details fetched on press (see openInspector)
 let refreshQueued = false;
 function refresh() {
+  inspPre = null; // prefetched item details may be stale now
   scheduleNativeSoon(); // every change redraws; the app's reminders follow (debounced)
   if (refreshQueued) return;
   refreshQueued = true;
@@ -321,11 +340,13 @@ function groupsHTML(groups, opts = {}) {
 
 // Row interactions (delegated): tap → inspector, checkbox → complete, swipe, long-press → select.
 const main = $("#main");
+// iOS only shows :active (press feedback) on elements with a touch listener on the way up.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
 // ------------------------------------------------------------------ motion
 // Lists change in place: rows that stay slide to their new spots, new rows fade in, removed
-// rows fade out underneath (FLIP). Screen changes slide like a navigation stack (View
-// Transitions). Everything is skipped under "reduce motion".
+// rows fade out underneath (FLIP). Screen changes slide like a navigation stack (slideTo).
+// Everything is skipped under "reduce motion".
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const EASE = "cubic-bezier(.2,.8,.2,1)";
 const pulseNext = new Map(); // row id → class to play once after the next redraw
@@ -403,12 +424,76 @@ function navDirection(hash) {
   if (navStack.length > 50) navStack.shift();
   return "fwd";
 }
-function withTransition(dir, update) {
-  if (!document.startViewTransition || reduceMotion() || document.hidden) return update();
-  document.documentElement.dataset.nav = desk.matches ? "fade" : dir;
-  const vt = document.startViewTransition(update);
-  vt.finished.finally(() => delete document.documentElement.dataset.nav);
-  return vt.updateCallbackDone;
+// Screen changes slide like a navigation stack (a quick crossfade on the desktop layout). Done
+// by hand rather than with View Transitions: those make the browser paint and capture the old
+// screen before the new one is even built, which made every tap ~40 ms slower on a phone. Here
+// the visible part of the old screen is copied into a layer over #main at once (so whatever the
+// new screen draws meanwhile stays hidden), and when it's ready both start moving in that frame.
+let slideEnd = null;
+async function slideTo(dir, update) {
+  slideEnd?.();
+  if (reduceMotion() || document.hidden || main.classList.contains("tl")) return update();
+  const layer = oldScreenLayer();
+  const title = $("#title");
+  const out = title.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 90, fill: "forwards" });
+  const anims = [out];
+  let ended = false;
+  const end = (slideEnd = () => {
+    if (ended) return;
+    ended = true;
+    if (slideEnd === end) slideEnd = null;
+    for (const a of anims) a.cancel();
+    layer.remove();
+    main.style.zIndex = "";
+  });
+  try {
+    await update();
+  } catch (err) {
+    end();
+    throw err;
+  }
+  if (ended) return;
+  out.cancel();
+  const D = 320, shadow = "-10px 0 30px rgba(0,0,0,.35)", noShadow = "-10px 0 30px rgba(0,0,0,0)";
+  const run = (el, frames, o) => { const a = el.animate(frames, { duration: D, easing: EASE, ...o }); anims.push(a); return a; };
+  run(title, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
+  let last;
+  if (desk.matches) {
+    run(layer, [{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" });
+    last = run(main, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
+  } else if (dir === "back") {
+    layer.style.zIndex = 1;
+    last = run(layer, [{ transform: "none", boxShadow: shadow }, { transform: "translateX(100%)", boxShadow: shadow }], { fill: "forwards" });
+    run(main, [{ transform: "translateX(-28%)", opacity: 0.4 }, { transform: "none", opacity: 1 }]);
+  } else {
+    main.style.zIndex = 1;
+    run(layer, [{ transform: "none", opacity: 1 }, { transform: "translateX(-28%)", opacity: 0.4 }], { fill: "forwards" });
+    last = run(main, [{ transform: "translateX(100%)", boxShadow: shadow }, { transform: "none", boxShadow: noShadow }]);
+  }
+  last.finished.then(end, () => {});
+}
+// A copy of what #main shows now (only the children in view), in a fixed layer over it.
+function oldScreenLayer() {
+  const st = main.scrollTop, h = main.clientHeight, r = main.getBoundingClientRect(), cs = getComputedStyle(main);
+  const layer = document.createElement("div");
+  layer.className = "slide-old";
+  layer.inert = true;
+  Object.assign(layer.style, { top: r.top + "px", left: r.left + "px", width: r.width + "px", height: r.height + "px", paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight });
+  const inner = document.createElement("div");
+  inner.className = "slide-inner";
+  let first = null;
+  for (const c of main.children) {
+    if (c.classList.contains("ghost")) continue;
+    const top = c.offsetTop, bot = top + c.offsetHeight;
+    if (bot <= st) continue;
+    if (top >= st + h) break;
+    if (first == null) first = top - (parseFloat(getComputedStyle(c).marginTop) || 0);
+    inner.append(c.cloneNode(true));
+  }
+  inner.style.transform = `translateY(${(first ?? st) - st}px)`;
+  layer.append(inner);
+  $("#app").append(layer);
+  return layer;
 }
 let lastData = null; // last list payload, for selection helpers
 
@@ -999,7 +1084,7 @@ function eventsHTML(evs, day) {
 
 function fmtEventWhen(e) {
   const s = new Date(e.s), en = new Date(e.e);
-  const day = (d) => d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const day = (d) => dtf(F_WMD).format(d);
   if (e.ad) {
     const last = new Date(e.e - 1);
     return startOfDay(e.e - 1) > startOfDay(e.s) ? `${day(s)} – ${day(last)} · all-day` : `${day(s)} · all-day`;
@@ -1071,7 +1156,7 @@ function Forecast() {
 // Today's (or tomorrow's) actions laid out around calendar events, inside work hours (see
 // core plan.rs). Drag a block to plan it at that time (15-minute steps); tap to open it.
 const PX_PER_MIN = 1.6;
-function fmtClock(ms) { return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+function fmtClock(ms) { return dtf(F_TIME).format(ms); }
 function fmtMins(m) { return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}` : `${m}m`; }
 function Plan() {
   let tomorrow = lsGet("planTomorrow", false);
@@ -1232,8 +1317,8 @@ function insightsHTML(d) {
 // A view of OmniFocus's own structure (see core sim.rs): sequential steps follow each other,
 // you're one person, work fits around work hours and calendar events. Bars are the likely
 // schedule; forecasts come from a Monte Carlo over estimate ranges and timed history.
-const fmtDay = (ms) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
-const fmtDayW = (ms) => new Date(ms).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+const fmtDay = (ms) => dtf(F_MD).format(ms);
+const fmtDayW = (ms) => dtf(F_WMD).format(ms);
 const pct = (p) => `${Math.round(p * 100)}%`;
 const oddsClass = (p) => (p >= 0.85 ? "good" : p >= 0.5 ? "mid" : "bad");
 function fmtCompact(m) { return m >= 60 && m % 60 ? `${Math.floor(m / 60)}h${m % 60}m` : m >= 60 ? `${m / 60}h` : `${m}m`; }
@@ -1462,7 +1547,7 @@ function oddsBadges(tok) {
     oddsCache = odds;
     lsSet("odds", odds);
     if (tok === renderToken) paintOdds(odds);
-  }, 60);
+  }, oddsCache ? 700 : 60); // with saved figures showing, let the slide and any next tap go first
 }
 
 // ------------------------------------------------------------------ planning (inspector) and timer
@@ -2246,7 +2331,10 @@ function openSheet(html, { full = false, onClose, dock = false } = {}) {
   sh.innerHTML = html;
   sh.hidden = sc.hidden = false;
   sheetStack.push(onClose);
-  requestAnimationFrame(() => { sh.classList.add("on"); sc.classList.add("on"); });
+  // Apply the closed position now so the slide starts in this frame rather than the next.
+  void sh.offsetHeight;
+  sh.classList.add("on");
+  sc.classList.add("on");
   return sh;
 }
 function closeSheet() {
@@ -2257,10 +2345,29 @@ function closeSheet() {
   if (document.activeElement && sh.contains(document.activeElement)) document.activeElement.blur();
   sh.classList.remove("on");
   $("#scrim").classList.remove("on");
-  setTimeout(() => { if (!sh.classList.contains("on")) { sh.hidden = $("#scrim").hidden = true; sh.innerHTML = ""; } }, 240);
+  setTimeout(() => { if (!sh.classList.contains("on")) { sh.hidden = $("#scrim").hidden = true; sh.innerHTML = ""; } }, 320);
   cb?.();
 }
 $("#scrim").onclick = closeSheet;
+// The on-screen keyboard: iOS keeps the page full height and pans it so a focused field shows,
+// which pushed a sheet's top (Quick Open's search bar) off screen. Sheets are placed in the
+// visible area instead: --vvt/--vvh are the visual viewport's top and height, --kb what the
+// keyboard covers at the bottom. (Android and Chrome resize the page; there these stay 0.)
+if (window.visualViewport) {
+  const vv = visualViewport, rs = document.documentElement;
+  const fit = () => {
+    const kb = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop));
+    rs.style.setProperty("--vvt", Math.round(vv.offsetTop) + "px");
+    rs.style.setProperty("--vvh", Math.round(vv.height) + "px");
+    rs.style.setProperty("--kb", kb + "px");
+    // Only while typing: pinch zoom also moves the visual viewport.
+    const typing = !!document.activeElement?.matches?.("input, textarea, select, [contenteditable]");
+    rs.classList.toggle("kb", typing && (vv.offsetTop > 0 || kb > 0));
+  };
+  vv.addEventListener("resize", fit);
+  vv.addEventListener("scroll", fit);
+  fit();
+}
 // Pull a sheet down by its header to dismiss it.
 {
   const sh = $("#sheet");
@@ -2529,9 +2636,22 @@ function tzOptions(cur) {
     zones.map((z) => `<option value="${esc(z)}" ${z === cur ? "selected" : ""}>${esc(z.replace(/_/g, " "))}</option>`).join("");
 }
 
+// An item's details are fetched when the finger (or mouse button) goes down on its row, so
+// they're usually ready by the time it lifts; any change since then (refresh) discards them.
+main.addEventListener("pointerdown", (e) => {
+  const row = e.target.closest(".row[data-id]:not([data-ip])");
+  if (!row || sel.on || e.target.closest("button, .grip")) return;
+  const id = row.dataset.id;
+  if (inspPre?.id === id) return;
+  inspPre = { id, p: rpc("task", { id }) };
+  inspPre.p.catch(() => {});
+}, { passive: true });
 async function openInspector(id) {
   let t;
-  try { t = await rpc("task", { id }); } catch (err) { return toast(err.message, null, null, true); }
+  const pre = inspPre?.id === id ? inspPre.p : null;
+  inspPre = null;
+  try { t = await (pre || rpc("task", { id })); } catch (err) { return toast(err.message, null, null, true); }
+  const w0 = writeSeq; // edits here save without redrawing the list; closing redraws if any were made
   markCurrent(id);
   const isP = t.is_project;
   // Dates show and parse in the project's time zone, if it has one.
@@ -2589,7 +2709,7 @@ async function openInspector(id) {
       ${isP ? `<button class="btn" data-a="sub">Add Action</button>` : ""}
     </div>
     <div class="meta-line">Added ${esc(fF(t.added))}<br>Modified ${esc(fF(t.modified))}${t.completed ? `<br>Completed ${esc(fF(t.completed))}` : ""}${t.blocked ? "<br>Blocked (sequential, on hold, tag on hold, or waiting on another item)" : ""}${t.last_review ? `<br>Last reviewed ${esc(fF(t.last_review))}` : ""}</div>
-  </div>`, { full: true, dock: true, onClose: () => refresh() });
+  </div>`, { full: true, dock: true, onClose: () => { if (writeSeq !== w0) refresh(); } });
 
   const patch = (p) => rpc("task.update", { id, patch: p }).then(() => { scheduleSync(); Object.assign(t, p); }).catch((err) => toast(err.message, null, null, true));
   const insp = sh.querySelector("#insp");

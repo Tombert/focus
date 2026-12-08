@@ -101,6 +101,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
 .tile { background: var(--bg1); border: 1px solid var(--line); border-radius: 14px; padding: 12px; text-align: left; display: flex; flex-direction: column; gap: 10px; min-height: 84px; }
 .tile:active, .navrow:active { background: var(--bg2); }
+.menu .mi:active { background: var(--bg2); }
 .tile .ti { display: flex; justify-content: space-between; align-items: center; }
 .tile .ti svg { width: 26px; height: 26px; }
 .tile .cnt { font: 600 22px var(--mono); }
@@ -531,6 +532,15 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 
 /* Sheets and toasts ease in. */
 #sheet { transition: transform .3s cubic-bezier(.2,.9,.25,1); }
+/* Keep sheets inside the area the keyboard leaves visible (see fit() in app.js). */
+:root.kb #sheet { bottom: var(--kb); padding-bottom: 0; max-height: calc(var(--vvh) - var(--sat) - 10px); }
+:root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); }
+/* Wide screens: sheets are floating cards; they fade and settle in place rather than slide
+   from the bottom edge (a palette near the top would otherwise slide most of the way down). */
+@media (min-width: 760px) {
+  #sheet { transform: translateY(10px) scale(.98); opacity: 0; transition: transform .18s cubic-bezier(.2,.8,.2,1), opacity .14s ease-out; }
+  #sheet.on { transform: none; opacity: 1; }
+}
 #toast:not([hidden]) { animation: toast-in .28s cubic-bezier(.2,1.2,.4,1); }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 16px) scale(.96); } to { opacity: 1; transform: translate(-50%, 0); } }
 .chip, .btn, .hbtn, .mi, .tile, .navrow { transition: transform .12s, background-color .12s, filter .12s; }
@@ -538,26 +548,12 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
 .empty { animation: fade-in .35s ease-out; }
 @keyframes fade-in { from { opacity: 0; transform: translateY(6px); } }
 
-/* Screen changes: push/pop slides on phones, a quick crossfade on the desktop layout. */
-#main { view-transition-name: main; }
-#title { view-transition-name: title; }
-::view-transition-group(*) { animation-duration: .32s; animation-timing-function: cubic-bezier(.2,.8,.2,1); }
-:root[data-nav="fwd"]::view-transition-old(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-out-left; }
-:root[data-nav="fwd"]::view-transition-new(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-in-right; }
-:root[data-nav="back"]::view-transition-old(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-out-right; }
-:root[data-nav="back"]::view-transition-new(main) { animation: .32s cubic-bezier(.2,.8,.2,1) both vt-in-left; }
-:root[data-nav="fwd"]::view-transition-old(title), :root[data-nav="back"]::view-transition-old(title) { animation: .12s ease-in both vt-fade-out; }
-:root[data-nav="fwd"]::view-transition-new(title), :root[data-nav="back"]::view-transition-new(title) { animation: .2s ease-out .12s both vt-fade-in; }
-:root[data-nav="fade"]::view-transition-old(main) { animation: .14s ease-out both vt-fade-out; }
-:root[data-nav="fade"]::view-transition-new(main) { animation: .2s ease-out both vt-fade-in; }
-@keyframes vt-out-left { to { transform: translateX(-28%); opacity: .4; } }
-@keyframes vt-in-right { from { transform: translateX(100%); } }
-@keyframes vt-out-right { to { transform: translateX(100%); } }
-@keyframes vt-in-left { from { transform: translateX(-28%); opacity: .4; } }
-@keyframes vt-fade-out { to { opacity: 0; } }
-@keyframes vt-fade-in { from { opacity: 0; } }
-:root[data-nav="back"]::view-transition-old(main) { z-index: 2; box-shadow: -10px 0 30px rgba(0,0,0,.35); }
-:root[data-nav="fwd"]::view-transition-new(main) { box-shadow: -10px 0 30px rgba(0,0,0,.35); }
+/* Screen changes (slideTo in app.js): the old screen's copy, over #main while the new one slides
+   in (push) or under it while it slides away (pop). */
+.slide-old { position: fixed; z-index: 0; box-sizing: border-box; overflow: hidden; background: var(--bg); pointer-events: none; contain: strict; }
+#sub { position: relative; z-index: 2; }
+@media (min-width: 760px) { .slide-inner > * { max-width: 760px; margin-left: auto; margin-right: auto; } }
+@media (min-width: 1000px) { .slide-inner > * { max-width: 860px; } }
 @media (hover: none) { #sheet::before { content: ""; position: absolute; top: 5px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: var(--bg3); z-index: 1; } }
 
 /* day planner */

@@ -540,11 +540,9 @@ textarea.tp { width: 100%; min-height: 40vh; font: 13px/1.5 var(--mono); tab-siz
    the keyboard's height as extra scroll room instead, so anything can be scrolled above it. */
 :root.kb #sheet.full { top: calc(var(--vvt) + var(--sat) + 10px); bottom: 0; max-height: none; }
 :root.kb #sheet.full .sh-b { padding-bottom: calc(var(--kb) + 24px); }
-/* iPhone app (:root.kbn): the keyboard's height is known before it moves, so full-height sheets
-   shrink onto it too, in step, and nothing is ever hidden under it. #main gets room to scroll a
-   field above it (WebKit no longer pans the page). */
-:root.kbn.kb #sheet.full { bottom: var(--kb); }
-:root.kbn.kb #sheet.full .sh-b:not(.kb-pad) { padding-bottom: 24px; }
+/* iPhone app (:root.kbn): full-height sheets stay put there too (shrinking them onto the keyboard
+   ran ahead of it). WebKit no longer pans the page, so #main gets room to scroll a field above
+   the keyboard (revealFocused in app.js). */
 :root.kbn.kb #main { padding-bottom: calc(var(--kb) + 24px); }
 /* Phones: iOS reports the keyboard's final size as it starts to slide, so the sheet moves with
    it, in about the keyboard's own time and curve, rather than jumping ahead of it. */

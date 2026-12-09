@@ -2589,8 +2589,8 @@ $("#scrim").onclick = closeSheet;
 // visible area instead: --vvt/--vvh are the visual viewport's top and height, --kb what the
 // keyboard covers at the bottom. (Android and Chrome resize the page; there these stay 0.)
 // The iPhone app does better: the Keyboard plugin takes the keyboard away from WebKit (no panning,
-// no piecemeal viewport resizes) and reports its final height before it starts to move. Every
-// sheet, full-height ones too, then rides on top of it in its own time, like a native sheet.
+// no piecemeal viewport resizes) and reports its final height before it starts to move. Short
+// sheets ride on top of it; full-height ones stay put and it slides over them, like native ones.
 const KB = IOS_APP ? plugin("Keyboard") : null;
 if (KB) {
   const rs = document.documentElement;
@@ -2628,7 +2628,7 @@ if (KB) {
   fit();
 }
 // iPhone app: WebKit no longer scrolls a focused field into view, so glide it above where the
-// keyboard is going, alongside the keyboard (and the sheet shrinking onto it). Only as far as
+// keyboard is going, alongside the keyboard. Only as far as
 // keeps the field's top in its scroller; in a note, it's the caret that has to show.
 function revealFocused(kb) {
   const el = document.activeElement;
@@ -2644,7 +2644,7 @@ function revealFocused(kb) {
   const below = el.matches("input") ? 48 : 16; // 48: the hint under a date field
   const need = Math.min(r.bottom + below - (innerHeight - kb), r.top - (box.getBoundingClientRect().top + 12));
   if (need <= 0) return;
-  if (box.classList.contains("sh-b")) box.classList.add("kb-pad"); // room to scroll while the sheet shrinks
+  if (box.classList.contains("sh-b")) box.classList.add("kb-pad"); // room to scroll the field up (a short sheet is capped above the keyboard)
   glideScroll(box, box.scrollTop + need, 250);
 }
 // Pull a sheet down by its header to dismiss it.

@@ -71,6 +71,7 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 // Running inside the iPhone or Android app (Capacitor, see native/): native haptics and notifications.
 const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const ANDROID = NATIVE && window.Capacitor.getPlatform?.() === "android";
+const IOS_APP = NATIVE && !ANDROID;
 const plugin = (name) => (NATIVE ? window.Capacitor.Plugins?.[name] : null);
 
 // Date formatters are made once and reused: toLocale*String builds a new formatter on every
@@ -2519,6 +2520,7 @@ const TYPED = 'input:not([type]), input[type="text"], input[type="search"], inpu
   sh.addEventListener("touchend", (e) => {
     const el = e.target.closest?.(TYPED);
     const t = e.changedTouches[0];
+    if (IOS_APP) return; // the app knows the keyboard's height up front: native focus, then revealFocused()
     if (!el || !t0 || el.readOnly || el.disabled || !touchUI() || !el.closest(".sh-b")) return;
     if (Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) return; // a scroll, not a tap
     if (document.activeElement?.matches?.("input, textarea, select, [contenteditable]")) return; // keyboard already up
@@ -2586,7 +2588,29 @@ $("#scrim").onclick = closeSheet;
 // which pushed a sheet's top (Quick Open's search bar) off screen. Sheets are placed in the
 // visible area instead: --vvt/--vvh are the visual viewport's top and height, --kb what the
 // keyboard covers at the bottom. (Android and Chrome resize the page; there these stay 0.)
-if (window.visualViewport) {
+// The iPhone app does better: the Keyboard plugin takes the keyboard away from WebKit (no panning,
+// no piecemeal viewport resizes) and reports its final height before it starts to move. Every
+// sheet, full-height ones too, then rides on top of it in its own time, like a native sheet.
+const KB = IOS_APP ? plugin("Keyboard") : null;
+if (KB) {
+  const rs = document.documentElement;
+  rs.classList.add("kbn");
+  KB.setAccessoryBarVisible({ isVisible: true }).catch(() => {}); // the plugin hides it by default
+  const set = (h) => {
+    rs.style.setProperty("--vvt", "0px");
+    rs.style.setProperty("--vvh", innerHeight - h + "px");
+    rs.style.setProperty("--kb", h + "px");
+    rs.classList.toggle("kb", h > 0);
+    if (!h) document.querySelectorAll(".kb-pad").forEach((b) => b.classList.remove("kb-pad"));
+  };
+  set(0);
+  KB.addListener("keyboardWillShow", ({ keyboardHeight }) => {
+    const h = Math.max(0, Math.round(keyboardHeight));
+    set(h);
+    revealFocused(h);
+  });
+  KB.addListener("keyboardWillHide", () => set(0));
+} else if (window.visualViewport) {
   const vv = visualViewport, rs = document.documentElement;
   const fit = () => {
     const kb = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop));
@@ -2602,6 +2626,26 @@ if (window.visualViewport) {
   vv.addEventListener("resize", fit);
   vv.addEventListener("scroll", fit);
   fit();
+}
+// iPhone app: WebKit no longer scrolls a focused field into view, so glide it above where the
+// keyboard is going, alongside the keyboard (and the sheet shrinking onto it). Only as far as
+// keeps the field's top in its scroller; in a note, it's the caret that has to show.
+function revealFocused(kb) {
+  const el = document.activeElement;
+  if (!kb || !el?.matches?.("input, textarea, select, [contenteditable]") || el.classList.contains("focus-proxy")) return;
+  const box = el.closest(".sh-b") || el.closest("#main");
+  if (!box) return;
+  let r = el.getBoundingClientRect();
+  if (el.isContentEditable) {
+    const s = getSelection();
+    const c = s.rangeCount && el.contains(s.anchorNode) ? s.getRangeAt(0).getBoundingClientRect() : null;
+    if (c?.height) r = c;
+  }
+  const below = el.matches("input") ? 48 : 16; // 48: the hint under a date field
+  const need = Math.min(r.bottom + below - (innerHeight - kb), r.top - (box.getBoundingClientRect().top + 12));
+  if (need <= 0) return;
+  if (box.classList.contains("sh-b")) box.classList.add("kb-pad"); // room to scroll while the sheet shrinks
+  glideScroll(box, box.scrollTop + need, 250);
 }
 // Pull a sheet down by its header to dismiss it.
 {

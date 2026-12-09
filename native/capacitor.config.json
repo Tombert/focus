@@ -11,7 +11,17 @@
     "LocalNotifications": {
       "iconColor": "#5aa0f2",
       "smallIcon": "ic_stat_focus"
+    },
+    "Keyboard": {
+      "resize": "none"
     }
   },
-  "backgroundColor": "#242424"
+  "backgroundColor": "#242424",
+  "android": {
+    "includePlugins": [
+      "@capacitor/app",
+      "@capacitor/haptics",
+      "@capacitor/local-notifications"
+    ]
+  }
 }

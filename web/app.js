@@ -216,7 +216,9 @@ addEventListener("hashchange", () => {
   if (drawn) { edge.onRender = null; return drawn(render(true)); }
   slideTo(dir, () => render(true));
 });
-$("#back").onclick = () => (history.length > 1 ? history.back() : go("home"));
+// history.length can't tell whether there's a screen to go back to (it counts forward entries
+// and the whole desktop session), so this follows the app's own stack.
+$("#back").onclick = () => (navStack.length > 1 ? history.back() : go("home"));
 
 let current = null; // { render(), title, ctx }
 let renderToken = 0;
@@ -4024,7 +4026,21 @@ $("#side").addEventListener("click", (e) => {
   const b = e.target.closest("[data-go]");
   if (b) go(...b.dataset.go.split("/"));
 });
-desk.addEventListener("change", () => { if (!desk.matches) closeDock(); render(); });
+desk.addEventListener("change", () => {
+  if (!desk.matches) { closeDock(); stackOnHome(); }
+  render();
+});
+// The desktop layout has no Home screen (the sidebar is the menu), and its history is a string
+// of sidebar picks. When the window narrows to the phone layout, put Home under the current
+// screen so back goes to the menu, as it would had you navigated there on a phone.
+function stackOnHome() {
+  const here = location.hash;
+  navStack.length = 0;
+  if (!here || here === "#/home") return void navStack.push(here);
+  history.replaceState(history.state, "", "#/home");
+  history.pushState(null, "", here);
+  navStack.push("#/home", here);
+}
 
 const KEYS = [
   ["j / ↓", "Next item"], ["k / ↑", "Previous item"], ["Enter", "Open item (inspector)"],

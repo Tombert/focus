@@ -788,6 +788,8 @@ $("#selbar").addEventListener("click", async (e) => {
   if (a === "cancel") return exitSelect();
   if (!ids.length) return toast("Select some items first");
   const batch = (ops, msg) => mutate("batch", { ops }, { undo: msg }).then(exitSelect);
+  const dueBatch = (ms, msg = "Due date set") => batch(ids.map((id) => ({ op: "task.update", args: { id, patch: { due: ms } } }), msg));
+  const estBatch = (min, msg = "Estimate set") => batch(ids.map((id) => ({ op: "task.update", args: { id, patch: { est: min } } }), msg));
   if (a === "done") batch(ids.map((id) => ({ op: "task.complete", args: { id } })), `Completed ${ids.length}`);
   if (a === "flag") {
     const allFlagged = ids.every((id) => findRow(id)?.f);
@@ -806,6 +808,28 @@ $("#selbar").addEventListener("click", async (e) => {
   if (a === "more") menuSheet(`${ids.length} selected`, [
     { label: "Indent: make subtasks of the item above", fn: () => batch([{ op: "task.indent", args: { ids } }], "Indented") },
     { label: "Outdent: move out of the parent", fn: () => batch([{ op: "task.outdent", args: { ids } }], "Outdented") },
+    { label: "Due date…", fn: () => menuSheet("Due date", [
+      { label: "Today", fn: () => dueBatch(startOfDay(Date.now()) + settings["due.hour"] * 3600000) },
+      { label: "Tomorrow", fn: () => dueBatch(startOfDay(Date.now()) + DAY + settings["due.hour"] * 3600000) },
+      { label: "Next week", fn: () => { const d = new Date(startOfDay(Date.now())); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); return dueBatch(d.getTime() + settings["due.hour"] * 3600000); } },
+      { label: "In a month", fn: () => { const d = new Date(startOfDay(Date.now())); d.setMonth(d.getMonth() + 1); return dueBatch(d.getTime() + settings["due.hour"] * 3600000); } },
+      { label: "Other date…", fn: () => promptSheet("Due date", "e.g. fri 2pm, +3d, dec 24", async (txt) => {
+        const ms = await rpc("parseDate", { text: txt, defaultTime: [settings["due.hour"], 0] });
+        ms == null ? toast("Not a date I understand", null, null, true) : dueBatch(ms);
+      }) },
+      { label: "Remove due date", fn: () => dueBatch(null, "Due date removed") },
+    ]) },
+    { label: "Estimate…", fn: () => menuSheet("Estimate", [
+      { label: "15 minutes", fn: () => estBatch(15) },
+      { label: "30 minutes", fn: () => estBatch(30) },
+      { label: "1 hour", fn: () => estBatch(60) },
+      { label: "2 hours", fn: () => estBatch(120) },
+      { label: "Custom…", fn: () => promptSheet("Estimate", "e.g. 30m, 1h30m, 2d", (v) => {
+        const ms = parseOffset(v);
+        ms == null ? toast("Try something like 30m, 1h30m or 1d", null, null, true) : estBatch(Math.round(ms / 60000));
+      }) },
+      { label: "Remove estimate", fn: () => estBatch(null, "Estimate removed") },
+    ]) },
     { label: "Copy as TaskPaper", fn: () => copyTaskPaper(ids).then(exitSelect) },
     { label: "Export CSV", fn: () => exportCsv(ids, `${ids.length} items`).then(exitSelect) },
     { label: "Drop", fn: () => batch(ids.map((id) => ({ op: "task.drop", args: { id } })), "Dropped") },
